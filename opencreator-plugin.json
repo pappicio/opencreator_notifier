@@ -1,7 +1,7 @@
 {
   "id": "opencreator_notifier",
   "name": "OpenCreator Notifier",
-  "version": "0.1.9",
+  "version": "0.2.1",
   "description": "A flexible printer notification and monitoring system powered by Apprise, supporting a wide and continuously expanding range of notification providers. Supports configurable notification services, events and printer monitoring. Depending on the number of configured providers, notification activity and service usage, it may increase system resource consumption.",
   "startup": [
     {
