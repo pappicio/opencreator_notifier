@@ -11,17 +11,57 @@ body {
     font-size: 15px;
 }
 
-.provider-card {
+main {
     width: 100%;
     max-width: 620px;
     margin: 0 auto;
+}
+
+.config-card {
+    width: 100%;
     padding: 24px;
     background: #222832;
     border: 1px solid #343d49;
     border-radius: 12px;
 }
 
-h1 {
+
+.provider-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 24px;
+}
+
+.provider-brand {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    min-width: 0;
+}
+
+.oc-logo {
+    display: block;
+    width: 94px;
+    height: 58px;
+    flex: 0 0 auto;
+    object-fit: contain;
+    filter: drop-shadow(0 2px 5px #0005);
+}
+
+.provider-header h1 {
+    margin: 0 0 8px;
+}
+
+.provider-header p {
+    margin: 0;
+}
+
+.provider-header > button {
+    flex-shrink: 0;
+}
+\nh1 {
     margin: 0 0 8px;
     font-size: 23px;
 }
@@ -134,11 +174,21 @@ button:disabled {
         padding: 10px;
     }
 
-    .provider-card {
+    .config-card {
         padding: 17px;
     }
 
     .actions button {
         flex: 1 1 100%;
+    }
+}
+
+@media (max-width: 600px) {
+    .provider-brand {
+        gap: 10px;
+    }
+    .oc-logo {
+        width: 70px;
+        height: 44px;
     }
 }

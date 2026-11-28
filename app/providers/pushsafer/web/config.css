@@ -24,15 +24,17 @@ body {
 .provider-brand {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 16px;
     min-width: 0;
 }
 
 .oc-logo {
-    width: 44px;
-    height: 44px;
-    object-fit: contain;
+    display: block;
+    width: 94px;
+    height: 58px;
     flex: 0 0 auto;
+    object-fit: contain;
+    filter: drop-shadow(0 2px 5px #0005);
 }
 
 .header button {
@@ -168,5 +170,15 @@ button:disabled {
 
     .actions button {
         flex: 1 1 100%;
+    }
+}
+
+@media (max-width: 600px) {
+    .provider-brand {
+        gap: 10px;
+    }
+    .oc-logo {
+        width: 70px;
+        height: 44px;
     }
 }

@@ -7,11 +7,18 @@
     <link rel="stylesheet" href="config.css">
 </head>
 <body>
-    <main class="provider-card">
-        <header>
-            <h1>Prowl</h1>
-            <p id="page-description">Send push notifications using Prowl.</p>
+    <main>
+        <header class="provider-header">
+            <div class="provider-brand">
+                <img class="oc-logo" src="/opencreator-logo.png" alt="OpenCreator">
+                <div>
+                    <h1>Prowl</h1>
+                    <p id="page-description">Send push notifications using Prowl.</p>
+                </div>
+            </div>
+            <button type="button" id="back-button" class="secondary">Back</button>
         </header>
+        <section class="config-card">
         <form id="provider-form">
             <label for="service-name" id="label-service-name">Service Name</label>
             <input id="service-name" type="text" autocomplete="off">
@@ -42,13 +49,13 @@
             </label>
 
             <div class="actions">
-                <button type="button" id="back-button" class="secondary">Back</button>
                 <button type="submit" id="save-button">Save Configuration</button>
                 <button type="button" id="test-button" class="secondary">Test Notification</button>
                 <button type="button" id="cancel-button" class="secondary">Cancel</button>
             </div>
             <div id="notice" role="status" aria-live="polite"></div>
         </form>
+        </section>
     </main>
     <script src="/providers/_shared/web/config.js"></script>
     <script src="config.js"></script>
