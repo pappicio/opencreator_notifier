@@ -27,7 +27,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from logging.handlers import RotatingFileHandler
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATA = os.path.join(ROOT, "data")
+DATA = "/usr/data/opencreator/opencreator_notifier_data"
+os.makedirs(DATA, exist_ok=True)
 LOG_FILE = "/tmp/opencreator-notifier.log"
 CONFIG_FILE = os.path.join(DATA, "config.json")
 CONFIG_DIR = "/usr/data/opencreator/klipper/config"

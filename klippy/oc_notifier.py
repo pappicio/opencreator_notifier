@@ -14,8 +14,7 @@ class OCNotifier:
     def __init__(self, config):
         self.printer = config.get_printer()
         self.gcode = self.printer.lookup_object("gcode")
-        plugin_root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-        self.data_dir = os.path.join(plugin_root, "data")
+        self.data_dir = "/usr/data/opencreator/opencreator_notifier_data"
         self.preferences_file = os.path.join(self.data_dir, "config.json")
         self.secrets_file = os.path.join(self.data_dir, "moonraker.secrets")
         self.backend_url = config.get(

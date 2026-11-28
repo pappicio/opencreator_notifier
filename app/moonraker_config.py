@@ -87,7 +87,7 @@ def build_moonraker_config(config, secrets_path):
 
 def write_generated_files(config, plugin_root):
     plugin_root = Path(plugin_root).resolve()
-    data_dir = plugin_root / "data"
+    data_dir = Path("/usr/data/opencreator/opencreator_notifier_data")
     data_dir.mkdir(parents=True, exist_ok=True)
 
     secrets_path = data_dir / "moonraker.secrets"

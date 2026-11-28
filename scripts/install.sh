@@ -6,7 +6,10 @@ BASE_PYTHON="/usr/data/python-hf/bin/python3"
 VENV="/usr/data/opencreator/sunrise-venv"
 APPRISE_VERSION="2.3.0"
 MOONRAKER_DATA_DIR="${OC_MOONRAKER_DATA_DIR:-/usr/data/opencreator/klipper}"
-SECRET_FILE="$PLUGIN_DIR/data/moonraker.secrets"
+DATA_DIR="/usr/data/opencreator/opencreator_notifier_data"
+LEGACY_DATA_DIR="$PLUGIN_DIR/data"
+SECRET_FILE="$DATA_DIR/moonraker.secrets"
+LEGACY_SECRET_FILE="$LEGACY_DATA_DIR/moonraker.secrets"
 SECRET_LINK="$MOONRAKER_DATA_DIR/moonraker.secrets"
 CURRENT_STEP="Starting installer"
 
@@ -35,21 +38,55 @@ echo ""
 CURRENT_STEP="Preparing plugin directories"
 echo "[2/7] Preparing plugin directories..."
 
-mkdir -p "$PLUGIN_DIR/data" "$PLUGIN_DIR/backup"
-echo "Data directory: $PLUGIN_DIR/data"
+mkdir -p "$DATA_DIR" "$PLUGIN_DIR/backup"
+echo "Persistent data directory: $DATA_DIR"
 echo "Backup directory: $PLUGIN_DIR/backup"
-echo "[SUCCESS] Plugin directories ready."
+
+for file in config.json monitor-state.json moonraker.secrets moonraker-generated.conf; do
+    SOURCE_FILE="$LEGACY_DATA_DIR/$file"
+    TARGET_FILE="$DATA_DIR/$file"
+
+    if [ -f "$SOURCE_FILE" ]; then
+        if [ ! -e "$TARGET_FILE" ] && [ ! -L "$TARGET_FILE" ]; then
+            if cp -p "$SOURCE_FILE" "$TARGET_FILE"; then
+                echo "Migrated: $file"
+            else
+                echo "WARNING: Could not copy $file"
+            fi
+        else
+            echo "Preserved existing destination: $file"
+        fi
+    fi
+done
+
+# The legacy directory must not survive installation.
+if [ -d "$LEGACY_DATA_DIR" ] && [ ! -L "$LEGACY_DATA_DIR" ]; then
+    rm -rf "$LEGACY_DATA_DIR" || {
+        echo "ERROR: Could not remove legacy data directory."
+        exit 1
+    }
+    echo "Legacy data directory removed."
+fi
+
+
+echo "[SUCCESS] Persistent data directory ready."
 echo ""
 
 CURRENT_STEP="Configuring Moonraker secrets"
 echo "[3/7] Configuring Moonraker secrets..."
 
 if [ -L "$SECRET_LINK" ]; then
-    [ "$(readlink "$SECRET_LINK")" = "$SECRET_FILE" ] || {
+    CURRENT_TARGET="$(readlink "$SECRET_LINK")"
+    if [ "$CURRENT_TARGET" = "$SECRET_FILE" ]; then
+        echo "External secrets link already configured."
+    elif [ "$CURRENT_TARGET" = "$LEGACY_SECRET_FILE" ]; then
+        rm "$SECRET_LINK"
+        ln -s "$SECRET_FILE" "$SECRET_LINK"
+        echo "Moonraker secrets link migrated to external data."
+    else
         echo "ERROR: Existing secrets link points elsewhere; refusing to replace it." >&2
         exit 1
-    }
-    echo "Existing plugin-managed secrets link found."
+    fi
 elif [ -e "$SECRET_LINK" ]; then
     echo "ERROR: Moonraker secrets path already exists; refusing to overwrite it." >&2
     exit 1
@@ -58,13 +95,13 @@ else
     echo "Moonraker secrets link created."
 fi
 
-"$BASE_PYTHON" - "$PLUGIN_DIR" "$SECRET_LINK" <<'PYLINK'
+"$BASE_PYTHON" - "$PLUGIN_DIR" "$SECRET_LINK" "$DATA_DIR" <<'PYLINK'
 import os
 import sys
 
 plugin = os.path.abspath(sys.argv[1])
 link = sys.argv[2]
-secret = os.path.join(plugin, "data", "moonraker.secrets")
+secret = os.path.join(sys.argv[3], "moonraker.secrets")
 
 if not os.path.isfile(secret):
     print("Secrets file not created yet; link setup deferred.")
@@ -80,6 +117,28 @@ print("Moonraker secrets path verified.")
 PYLINK
 
 echo "[SUCCESS] Moonraker secrets configuration checked."
+echo ""
+
+CURRENT_STEP="Configuring Moonraker notifier include"
+echo "Configuring Moonraker notifier include..."
+
+NOTIFIER_CONFIG_DIR="$MOONRAKER_DATA_DIR/config/notifier"
+NOTIFIER_INCLUDE="$NOTIFIER_CONFIG_DIR/moonraker.conf"
+NOTIFIER_INCLUDE_TMP="$NOTIFIER_INCLUDE.tmp"
+
+mkdir -p "$NOTIFIER_CONFIG_DIR"
+
+cat > "$NOTIFIER_INCLUDE_TMP" <<'NOTIFIER'
+# OpenCreator Notifier
+# Managed by the OpenCreator Notifier plugin.
+[include /usr/data/opencreator/opencreator_notifier_data/moonraker-generated.conf]
+NOTIFIER
+
+chmod 600 "$NOTIFIER_INCLUDE_TMP"
+mv -f "$NOTIFIER_INCLUDE_TMP" "$NOTIFIER_INCLUDE"
+
+echo "Moonraker notifier include updated: $NOTIFIER_INCLUDE"
+echo "[SUCCESS] Moonraker notifier include configured."
 echo ""
 
 CURRENT_STEP="Creating Python virtual environment"

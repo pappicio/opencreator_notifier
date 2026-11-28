@@ -6,7 +6,7 @@ set -Eeuo pipefail
 
 PLUGIN_DIR="/usr/data/opencreator/plugins/opencreator_notifier"
 REMOTE_MODULE="${PLUGIN_DIR}/klippy/oc_notifier.py"
-REMOTE_SECRETS="${PLUGIN_DIR}/data/moonraker.secrets"
+REMOTE_SECRETS="/usr/data/opencreator/opencreator_notifier_data/moonraker.secrets"
 REMOTE_API_CONFIG="/usr/data/opencreator/api-server.json"
 
 say() { printf '\n%s\n' "$*"; }
