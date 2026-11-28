@@ -4,6 +4,7 @@ import apprise
 logger = logging.getLogger("opencreator.notifier")
 
 
+
 def send_to_service(service, title, message, attachment=None):
     if not service.get("enabled", True):
         return False, "Service disabled"
