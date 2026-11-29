@@ -337,6 +337,25 @@ def local_ip_address():
     return "Unavailable"
 
 
+def notification_ip_address():
+    try:
+        tunneled = bool(os.stat(MODE_MARKER).st_mode & 0o111)
+    except OSError:
+        tunneled = False
+
+    if not tunneled:
+        return local_ip_address()
+
+    try:
+        with open("/usr/data/opencreator/api-server.json", "r", encoding="utf-8") as f:
+            settings = json.load(f)
+        remote_host = str(settings.get("remote_host", "")).strip()
+        return str(ipaddress.ip_address(remote_host)) if remote_host else "Unavailable"
+    except Exception:
+        logger.exception("Could not detect Tunneled host IP")
+        return "Unavailable"
+
+
 def load_monitor_boot_id():
     try:
         with open(MONITOR_STATE_FILE, "r", encoding="utf-8") as f:
@@ -589,7 +608,7 @@ def monitor():
                 )
 
                 if startup_event:
-                    ip_address = local_ip_address()
+                    ip_address = notification_ip_address()
                     send_event_notification(
                         "printer_started",
                         notification_text("printer_started", ip=ip_address)
