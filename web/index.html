@@ -269,6 +269,7 @@ gcode:
   <div class="field">
     <label for="progress_percent" data-i18n="progress_interval">Progress Notification Interval (%) · 0 disables</label>
     <input id="progress_percent" type="number" min="0" max="100" value="0">
+    <label class="check"><input id="progress_screenshot" type="checkbox"> <span data-i18n="progress_screenshot">Include screenshot</span></label>
   </div>
   <div class="field">
     <label for="poll_interval" data-i18n="poll_interval">Moonraker Poll Interval (seconds)</label>
@@ -702,6 +703,7 @@ async function loadConfig() {
     document.getElementById(key).value = c[key] ?? '';
 
   document.getElementById('enable_service').checked = !!c.enable_service;
+  document.getElementById('progress_screenshot').checked = c.progress_screenshot === true;
 
   const events = c.events || {};
   const screenshots = c.event_screenshots || {};
@@ -720,6 +722,7 @@ async function saveConfig() {
   const payload = {
     name: document.getElementById('name').value,
     progress_percent: Number(document.getElementById('progress_percent').value),
+    progress_screenshot: document.getElementById('progress_screenshot').checked,
     poll_interval: Number(document.getElementById('poll_interval').value),
     web_refresh_interval: Math.max(2, Math.min(30,
       Math.floor(Number(document.getElementById('web_refresh_interval').value) || 3))),

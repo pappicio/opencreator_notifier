@@ -374,6 +374,7 @@
     "provider_mattermost_hide": "Nascondi",
     "provider_mattermost_error": "Si è verificato un errore. Riprova.",
     "screenshot": "Screenshot",
+    "progress_screenshot": "Includi screenshot",
     "test_event_queued": "Notifica di prova dell'evento accodata.",
     "provider_msteams_description": "Invia notifiche della stampante a Microsoft Teams tramite Power Automate.",
     "provider_msteams_back": "Indietro",

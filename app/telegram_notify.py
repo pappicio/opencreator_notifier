@@ -170,6 +170,7 @@ config = {
         "cancelled": True
     },
     "progress_percent": 0,
+    "progress_screenshot": False,
     "poll_interval": 3,
     "macro_preferences": {},
     "web_refresh_interval": 3,
@@ -717,7 +718,7 @@ def monitor():
                             progress=progress,
                             filename=filename
                         ),
-                        False
+                        bool(cfg.get("progress_screenshot", False))
                     )
                     last_progress = (progress // threshold) * threshold
 
@@ -1073,6 +1074,7 @@ class Handler(BaseHTTPRequestHandler):
                     )
                 },
                 "progress_percent": int(cfg.get("progress_percent", 0)),
+                "progress_screenshot": bool(cfg.get("progress_screenshot", False)),
                 "poll_interval": int(cfg.get("poll_interval", 3)),
                 "web_refresh_interval": max(2, min(30, int(cfg.get("web_refresh_interval", 3)))),
                 "language": cfg.get("language", "en")
@@ -1481,6 +1483,9 @@ class Handler(BaseHTTPRequestHandler):
 
                     config["progress_percent"] = max(
                         0, min(100, int(values.get("progress_percent", config["progress_percent"])))
+                    )
+                    config["progress_screenshot"] = bool(
+                        values.get("progress_screenshot", config.get("progress_screenshot", False))
                     )
                     config["poll_interval"] = max(
                         2, min(30, int(values.get("poll_interval", config["poll_interval"])))

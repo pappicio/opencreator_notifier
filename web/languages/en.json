@@ -374,6 +374,7 @@
     "provider_mattermost_hide": "Hide",
     "provider_mattermost_error": "An error occurred. Please try again.",
     "screenshot": "Screenshot",
+    "progress_screenshot": "Include screenshot",
     "test_event_queued": "Event test notification queued.",
     "provider_msteams_description": "Send printer notifications to Microsoft Teams through Power Automate.",
     "provider_msteams_back": "Back",
