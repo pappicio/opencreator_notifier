@@ -18,6 +18,6 @@
   "klippy_extras": [
     "klippy/oc_notifier.py"
   ],
-  "klipper_config": "config/oc_notifier.cfg",
+  "klipper_config": "config/notifier.cfg",
   "moonraker_config": "config/moonraker_notifier.conf"
 }
