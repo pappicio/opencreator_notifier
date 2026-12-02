@@ -150,7 +150,7 @@ TOKEN="$(cat "$WORK_DIR/relay-token")"
 [[ "$TOKEN" =~ ^[A-Za-z0-9_-]{32,}$ ]] || die "Creator relay token is missing or has an unexpected format"
 
 STAMP="$(date +%Y%m%d-%H%M%S)"
-mkdir -p "${CONFIG_DIR}/backup" "$KLIPPY_EXTRAS" "${CONFIG_DIR}/oc_notifier"
+mkdir -p "${CONFIG_DIR}/backup" "$KLIPPY_EXTRAS" "${CONFIG_DIR}/oc_notifier" "${CONFIG_DIR}/notifier"
 BACKUP_DIR="$(mktemp -d "${CONFIG_DIR}/backup/oc-notifier-tunneled-${STAMP}-XXXXXX")"
 
 # Back up only the files this installer is about to touch.
@@ -180,6 +180,9 @@ cat > "$CONFIG_DIR/oc_notifier.cfg" <<EOF
 backend_url: http://${CREATOR_IP}:8888/api/macro-event
 remote_mode: True
 relay_token_file: ${CONFIG_DIR}/oc_notifier/relay.json
+
+# Custom macros copied from the Creator 5 (SoC mode); optional include.
+[include notifier/notifier.cf[g]]
 EOF
 
 if ! grep -Eq '^[[:space:]]*\[include[[:space:]]+oc_notifier\.cfg[[:space:]]*\][[:space:]]*(#.*)?$' "$BASE_CFG"; then

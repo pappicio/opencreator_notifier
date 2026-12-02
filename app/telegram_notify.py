@@ -19,6 +19,7 @@ import subprocess
 from apprise_sender import send_to_all
 from provider_manager import get_provider_definitions, validate_service
 from moonraker_config import write_generated_files
+from sbc_sync import push_custom_macros
 from macro_manager import (
     scan_existing_macros, read_custom_macros,
     save_custom_macros, delete_custom_macro
@@ -290,6 +291,23 @@ def service_runtime_state(cfg=None):
         return "tunneled" if (os.stat(MODE_MARKER).st_mode & 0o111) else "soc"
     except OSError:
         return "unknown"
+
+
+def is_tunneled():
+    try:
+        return bool(os.stat(MODE_MARKER).st_mode & 0o111)
+    except OSError:
+        return False
+
+
+def sync_macros_at_startup():
+    """Retry the SBC copy in case it was off when macros were last edited."""
+    for _ in range(5):
+        if is_tunneled():
+            return
+        if push_custom_macros(CONFIG_DIR)["status"] != "failed":
+            return
+        time.sleep(60)
 
 
 def moonraker_query():
@@ -1088,7 +1106,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if route == "/api/macros/custom":
             macros = read_custom_macros(CONFIG_DIR)
-            self.send_json({"macros": macros})
+            self.send_json({"macros": macros, "editable": not is_tunneled()})
             return
 
         if route == "/api/macros/preferences":
@@ -1373,7 +1391,15 @@ class Handler(BaseHTTPRequestHandler):
                 })
                 return
 
+            if route == "/api/macros/sync":
+                if is_tunneled():
+                    return self.send_json({"sbc": {"status": "tunneled"}})
+                return self.send_json({"sbc": push_custom_macros(CONFIG_DIR)})
+
             if route == "/api/macros/custom":
+                if is_tunneled():
+                    return self.send_json(
+                        {"error": "Custom macros can be changed only in SoC mode"}, 403)
                 values = self.read_json()
                 macros = values.get("macros")
                 if not isinstance(macros, list):
@@ -1397,7 +1423,8 @@ class Handler(BaseHTTPRequestHandler):
                         if key in keep_keys
                     }
                     save_config_data_only()
-                self.send_json({"ok": True, "macros": read_custom_macros(CONFIG_DIR)})
+                self.send_json({"ok": True, "macros": read_custom_macros(CONFIG_DIR),
+                                "sbc": push_custom_macros(CONFIG_DIR)})
                 return
 
             if route == "/api/config":
@@ -1613,6 +1640,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
 
+        if is_tunneled():
+            return self.send_json(
+                {"error": "Custom macros can be changed only in SoC mode"}, 403)
+
         name = urllib.parse.unquote(route[len(prefix):])
         if not re.fullmatch(r"[A-Za-z0-9_]{1,64}", name):
             return self.send_json({"error": "Invalid macro name"}, 400)
@@ -1621,7 +1652,8 @@ class Handler(BaseHTTPRequestHandler):
             deleted = delete_custom_macro(CONFIG_DIR, name)
             if deleted is False:
                 return self.send_json({"error": "Custom macro not found"}, 404)
-            self.send_json({"ok": True, "macros": read_custom_macros(CONFIG_DIR)})
+            self.send_json({"ok": True, "macros": read_custom_macros(CONFIG_DIR),
+                            "sbc": push_custom_macros(CONFIG_DIR)})
         except ValueError as exc:
             self.send_json({"error": str(exc)}, 400)
         except Exception:
@@ -1632,6 +1664,8 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     load_config()
     threading.Thread(target=monitor, daemon=True, name="moonraker-monitor").start()
+    threading.Thread(target=sync_macros_at_startup, daemon=True,
+                     name="sbc-macro-sync").start()
 
     server = ThreadingHTTPServer((WEB_HOST, WEB_PORT), Handler)
     logger.info("OpenCreator Notifier started; Moonraker: %s; Web: %s:%d",

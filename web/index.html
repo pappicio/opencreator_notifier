@@ -187,12 +187,15 @@ button.secondary{background:#465363}
 </div>
 <div id="customMacroNotice" role="status"></div><div id="customMacroList"></div>
 <hr style="border:0;border-top:1px solid #35404d;margin:20px 0">
+<p id="customReadOnly" class="muted" data-i18n="custom_macros_readonly" hidden>Tunneled mode: you can enable and configure macros. Create, edit and delete only in SoC mode.</p>
+<div id="customEditor">
 <h3 id="customEditorTitle" data-i18n="create_custom_macro">Create Custom Macro</h3>
 <div class="field"><label for="customMacroName" data-i18n="macro_name">Macro Name</label><input id="customMacroName" data-i18n-placeholder="macro_name_placeholder" placeholder="MY_CUSTOM_MACRO"></div>
 <div class="field macro-editor"><label for="customMacroContent" data-i18n="macro_configuration">Klipper Macro Configuration</label><textarea id="customMacroContent" spellcheck="false" data-i18n-placeholder="macro_configuration_placeholder" placeholder="[gcode_macro EXAMPLE]
 gcode:
   M117"></textarea></div>
 <div class="macro-toolbar"><button type="button" onclick="saveCustomMacro()" data-i18n="save_macro">Save Macro</button><button type="button" class="secondary" onclick="resetCustomEditor()" data-i18n="cancel_new">Cancel / New</button></div>
+</div>
 <div class="macro-toolbar" style="margin-top:14px"><button type="button" class="secondary" onclick="loadCustomMacros()" data-i18n="refresh">Refresh</button><button type="button" class="secondary" onclick="closeMacroPages()" data-i18n="back_main">Back to Main Page</button></div>
 </section>
 
@@ -951,7 +954,7 @@ async function saveExistingMacroPreference(name,file,duplicated,field,value){
     notice.textContent=tr('preference_save_failed','Preference save failed: ') + e.message;notice.className='macro-warning';
   }
 }
-async function loadCustomMacros() {
+async function loadCustomMacros(skipSync){
   const target=document.getElementById('customMacroList'),notice=document.getElementById('customMacroNotice');target.innerHTML='';notice.textContent=tr('loading','Loading…');
   try {
     const data=await api('/api/macros/custom');
@@ -959,9 +962,13 @@ async function loadCustomMacros() {
     try { prefs=await api('/api/macros/preferences'); }
     catch(e) { console.warn('Macro preferences could not be loaded:',e); }
     customMacroData=Array.isArray(data.macros)?data.macros:[];
+    const editable=data.editable!==false;
+    document.getElementById('customEditor').hidden=!editable;
+    document.getElementById('customReadOnly').hidden=editable;
+    if(!editable)resetCustomEditor();
     customMacroPreferences=prefs.preferences&&typeof prefs.preferences==='object'?prefs.preferences:{};
     notice.textContent=`${customMacroData.length} ${tr('custom_macros_saved','custom macro(s) saved')}`;
-    if(!customMacroData.length){filterMacroList('custom');return;}
+    if(!customMacroData.length){filterMacroList('custom');if(editable&&!skipSync)syncCustomMacros();return;}
     customMacroData.forEach(m=>{
       const key=normalizeMacroName(m.name),pref=customMacroPreferences[key]||{enabled:true,notify:true,screenshot:false};
       const card=document.createElement('div');card.className='macro-card';card.dataset.macroName=String(m.name||'').toLowerCase();card.dataset.macroEnabled=pref.enabled?'true':'false';
@@ -969,7 +976,7 @@ async function loadCustomMacros() {
       const actions=document.createElement('div');actions.className='macro-toolbar';
       const edit=document.createElement('button');edit.type='button';edit.className='secondary';edit.textContent=tr('edit','Edit');edit.onclick=()=>editCustomMacro(m.name);
       const del=document.createElement('button');del.type='button';del.className='secondary';del.textContent=tr('delete','Delete');del.onclick=()=>deleteCustomMacro(m.name);
-      actions.append(edit,del);h.append(actions);
+      if(editable)actions.append(edit,del);h.append(actions);
       const controls=document.createElement('div');controls.className='macro-controls';
       [[tr('macro_enabled','Enabled'),'enabled'],[tr('macro_notify','Notify'),'notify'],[tr('macro_screenshot','Screenshot'),'screenshot']].forEach(([label,field])=>{
         const wrap=document.createElement('label');wrap.className='check';const cb=document.createElement('input');cb.type='checkbox';cb.checked=!!pref[field];cb.onchange=()=>saveCustomMacroPreference(m.name,field,cb.checked,cb);wrap.append(cb,document.createTextNode(label));controls.appendChild(wrap);
@@ -978,6 +985,7 @@ async function loadCustomMacros() {
       card.append(h,controls,details);target.appendChild(card);
     });
     filterMacroList('custom');
+    if(editable&&!skipSync)syncCustomMacros();
   }catch(e){notice.textContent='Error: '+e.message;}
 }
 async function saveCustomMacroPreference(name,field,value,control){
@@ -996,6 +1004,16 @@ async function saveCustomMacroPreference(name,field,value,control){
 function resetCustomEditor(){editingCustomMacro=null;document.getElementById('customEditorTitle').textContent=tr('create_custom_macro','Create Custom Macro');document.getElementById('customMacroName').value='';document.getElementById('customMacroContent').value='';}
 function editCustomMacro(name){const item=customMacroData.find(m=>m.name===name);if(!item)return;editingCustomMacro=name;document.getElementById('customEditorTitle').textContent=tr('edit_custom_macro','Edit Custom Macro');document.getElementById('customMacroName').value=item.name;document.getElementById('customMacroContent').value=item.content;document.getElementById('customMacroName').focus();}
 function normalizeMacroName(name){return String(name||'').trim().toUpperCase();}
+function sbcNote(sbc){
+  const texts={synced:tr('sbc_synced','Copied to SBC.'),failed:tr('sbc_failed','SBC copy failed (is it on?).'),no_integration:tr('sbc_no_integration','Copied to SBC, but the tunneled integration is not installed there.')};
+  return sbc&&texts[sbc.status]?' '+texts[sbc.status]:'';
+}
+async function syncCustomMacros(){
+  try{
+    const sbc=(await api('/api/macros/sync',{method:'POST'})).sbc;
+    if(sbc&&(sbc.changed||sbc.status!=='synced'))document.getElementById('customMacroNotice').textContent+=sbcNote(sbc);
+  }catch(e){console.warn('SBC macro sync failed:',e);}
+}
 async function saveCustomMacro(){
   const notice=document.getElementById('customMacroNotice'),name=document.getElementById('customMacroName').value.trim(),content=document.getElementById('customMacroContent').value;
   if(!name){notice.textContent=tr('macro_name_required','Macro name is required.');return;}
@@ -1007,10 +1025,10 @@ async function saveCustomMacro(){
   if(!content.trim()){notice.textContent=tr('macro_configuration_empty','Macro configuration cannot be empty.');return;}
   const newItem={name,content};let next;
   if(editingCustomMacro){next=customMacroData.map(m=>m.name===editingCustomMacro?newItem:m);}else next=[...customMacroData,newItem];
-  try{const result=await api('/api/macros/custom',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({macros:next})});customMacroData=Array.isArray(result.macros)?result.macros:next;notice.textContent=tr('custom_macro_saved','Custom macro saved.');notice.className='';resetCustomEditor();await loadCustomMacros();}
+  try{const result=await api('/api/macros/custom',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({macros:next})});customMacroData=Array.isArray(result.macros)?result.macros:next;notice.className='';resetCustomEditor();await loadCustomMacros(true);notice.textContent=tr('custom_macro_saved','Custom macro saved.')+sbcNote(result.sbc);}
   catch(e){notice.textContent=tr('save_failed','Save failed: ') + e.message;notice.className='macro-warning';}
 }
-async function deleteCustomMacro(name){if(!confirm(`${tr('confirm_delete_macro','Delete custom macro')} ${name}?`))return;const next=customMacroData.filter(m=>m.name!==name);try{const result=await api('/api/macros/custom',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({macros:next})});customMacroData=result.macros||next;if(editingCustomMacro===name)resetCustomEditor();await loadCustomMacros();document.getElementById('customMacroNotice').textContent=tr('macro_deleted','Macro deleted.');}catch(e){document.getElementById('customMacroNotice').textContent=tr('delete_failed','Delete failed: ') + e.message;}}
+async function deleteCustomMacro(name){if(!confirm(`${tr('confirm_delete_macro','Delete custom macro')} ${name}?`))return;const next=customMacroData.filter(m=>m.name!==name);try{const result=await api('/api/macros/custom',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({macros:next})});customMacroData=result.macros||next;if(editingCustomMacro===name)resetCustomEditor();await loadCustomMacros(true);document.getElementById('customMacroNotice').textContent=tr('macro_deleted','Macro deleted.')+sbcNote(result.sbc);}catch(e){document.getElementById('customMacroNotice').textContent=tr('delete_failed','Delete failed: ') + e.message;}}
 
 async function initialize() {
   if (window.location.hash) {

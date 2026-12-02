@@ -146,7 +146,7 @@ The plugin installation script prepares the required directories and Python envi
 The installation process:
 
 1. Creates plugin-owned data, log, and backup directories.
-2. Verifies the Moonraker secrets integration path.
+2. Removes links, includes and sections left by older versions (with backup).
 3. Creates the plugin's Python virtual environment if it does not already exist.
 4. Installs the required Apprise version and dependencies when needed.
 5. Verifies that Apprise and Requests are available.
@@ -245,9 +245,9 @@ Plugin-owned configuration and runtime data are stored inside the plugin directo
 
 The plugin uses its own data directory for configuration and secrets-related data.
 
-The plugin also integrates with Moonraker's standard secrets location through a plugin-managed symbolic link.
+Klipper module and configuration are declared in `opencreator-plugin.json` and managed by `oc-plugin`. No manual includes or symbolic links are needed.
 
-The installation and uninstallation scripts check the target paths before creating or removing links. Existing unrelated files or links are not intentionally overwritten.
+Custom macros are stored in `notifier/notifier.cfg`. They can be created, edited and deleted only in SoC mode; each change is also copied to the SBC (`remote_host` in `api-server.json`) through its Moonraker API. Restart Klipper to load them. In Tunneled mode they can only be enabled and configured.
 
 Sensitive information such as notification provider credentials should never be committed to the repository.
 
@@ -321,7 +321,7 @@ Uninstallation is handled by the OpenCreator Plugin Manager.
 
 The plugin's uninstall script:
 
-- Removes the plugin-owned Moonraker secrets symbolic link when it matches the expected target.
+- Removes leftovers of older versions (includes, sections, links), with backup.
 - Leaves unrelated files and links untouched.
 - Removes the plugin's dedicated Python virtual environment.
 - Preserves plugin configuration and data during the uninstall preparation step.

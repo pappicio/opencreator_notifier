@@ -5,12 +5,8 @@ PLUGIN_DIR="${OC_PLUGIN_DIR:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}"
 BASE_PYTHON="/usr/data/python-hf/bin/python3"
 VENV="/usr/data/opencreator/sunrise-venv"
 APPRISE_VERSION="2.3.0"
-MOONRAKER_DATA_DIR="${OC_MOONRAKER_DATA_DIR:-/usr/data/opencreator/klipper}"
 DATA_DIR="/usr/data/opencreator/opencreator_notifier_data"
 LEGACY_DATA_DIR="$PLUGIN_DIR/data"
-SECRET_FILE="$DATA_DIR/moonraker.secrets"
-LEGACY_SECRET_FILE="$LEGACY_DATA_DIR/moonraker.secrets"
-SECRET_LINK="$MOONRAKER_DATA_DIR/moonraker.secrets"
 CURRENT_STEP="Starting installer"
 
 trap 'rc=$?; if [ "$rc" -ne 0 ]; then echo ""; echo "[FAILED] $CURRENT_STEP (exit code: $rc)"; echo "Installation aborted."; fi' 0
@@ -72,73 +68,10 @@ fi
 echo "[SUCCESS] Persistent data directory ready."
 echo ""
 
-CURRENT_STEP="Configuring Moonraker secrets"
-echo "[3/7] Configuring Moonraker secrets..."
-
-if [ -L "$SECRET_LINK" ]; then
-    CURRENT_TARGET="$(readlink "$SECRET_LINK")"
-    if [ "$CURRENT_TARGET" = "$SECRET_FILE" ]; then
-        echo "External secrets link already configured."
-    elif [ "$CURRENT_TARGET" = "$LEGACY_SECRET_FILE" ]; then
-        rm "$SECRET_LINK"
-        ln -s "$SECRET_FILE" "$SECRET_LINK"
-        echo "Moonraker secrets link migrated to external data."
-    else
-        echo "ERROR: Existing secrets link points elsewhere; refusing to replace it." >&2
-        exit 1
-    fi
-elif [ -e "$SECRET_LINK" ]; then
-    echo "ERROR: Moonraker secrets path already exists; refusing to overwrite it." >&2
-    exit 1
-else
-    ln -s "$SECRET_FILE" "$SECRET_LINK"
-    echo "Moonraker secrets link created."
-fi
-
-"$BASE_PYTHON" - "$PLUGIN_DIR" "$SECRET_LINK" "$DATA_DIR" <<'PYLINK'
-import os
-import sys
-
-plugin = os.path.abspath(sys.argv[1])
-link = sys.argv[2]
-secret = os.path.join(sys.argv[3], "moonraker.secrets")
-
-if not os.path.isfile(secret):
-    print("Secrets file not created yet; link setup deferred.")
-elif os.path.islink(link):
-    if os.path.realpath(link) != os.path.realpath(secret):
-        raise SystemExit("Refusing to replace an unrelated secrets link.")
-else:
-    if os.path.lexists(link):
-        raise SystemExit("Refusing to overwrite an existing Moonraker secrets file.")
-    os.symlink(secret, link)
-
-print("Moonraker secrets path verified.")
-PYLINK
-
-echo "[SUCCESS] Moonraker secrets configuration checked."
-echo ""
-
-CURRENT_STEP="Configuring Moonraker notifier include"
-echo "Configuring Moonraker notifier include..."
-
-NOTIFIER_CONFIG_DIR="$MOONRAKER_DATA_DIR/config/notifier"
-NOTIFIER_INCLUDE="$NOTIFIER_CONFIG_DIR/moonraker.conf"
-NOTIFIER_INCLUDE_TMP="$NOTIFIER_INCLUDE.tmp"
-
-mkdir -p "$NOTIFIER_CONFIG_DIR"
-
-cat > "$NOTIFIER_INCLUDE_TMP" <<'NOTIFIER'
-# OpenCreator Notifier
-# Managed by the OpenCreator Notifier plugin.
-[include /usr/data/opencreator/opencreator_notifier_data/moonraker-generated.conf]
-NOTIFIER
-
-chmod 600 "$NOTIFIER_INCLUDE_TMP"
-mv -f "$NOTIFIER_INCLUDE_TMP" "$NOTIFIER_INCLUDE"
-
-echo "Moonraker notifier include updated: $NOTIFIER_INCLUDE"
-echo "[SUCCESS] Moonraker notifier include configured."
+CURRENT_STEP="Removing legacy links and includes"
+echo "[3/7] Removing legacy links and includes..."
+OC_PLUGIN_DIR="$PLUGIN_DIR" "$BASE_PYTHON" "$PLUGIN_DIR/app/cleanup_legacy.py"
+echo "[SUCCESS] Legacy cleanup completed."
 echo ""
 
 CURRENT_STEP="Creating Python virtual environment"
