@@ -29,7 +29,7 @@ if [[ ! -f "$BASE_CFG" ]]; then
 fi
 
 CONFIG_DIR="$(dirname "$BASE_CFG")"
-MODE_MONITOR_CONFIG="${CONFIG_DIR}/klipper_mode_monitor/config.json"
+MODE_MONITOR_CONFIG="${CONFIG_DIR}/config.json"
 
 # Reuse creator_ip from Mode Monitor when present. Otherwise ask and save it there.
 CREATOR_IP=""
