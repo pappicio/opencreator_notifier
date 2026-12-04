@@ -1,6 +1,20 @@
 #!/bin/sh
 set -eu
 
+# opencreator-mdns provides opencreatorsoc.local / opencreatorsbc.local.
+# New install: required. Update of an installed plugin: only a warning.
+PLUGINS_DIR="$(dirname -- "${OC_PLUGIN_DIR:-/usr/data/opencreator/plugins/this}")"
+if [ ! -f "$PLUGINS_DIR/opencreator-mdns/opencreator-plugin.json" ]; then
+    if [ "${1:-}" = "--update" ]; then
+        echo "WARNING: opencreator-mdns is not installed. Install it with:"
+        echo "  oc-plugin install https://github.com/pappicio/opencreator-mdns"
+    else
+        echo "ERROR: opencreator-mdns is required. Install it first, then retry:"
+        echo "  oc-plugin install https://github.com/pappicio/opencreator-mdns"
+        exit 1
+    fi
+fi
+
 PLUGIN_DIR="${OC_PLUGIN_DIR:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}"
 BASE_PYTHON="/usr/data/python-hf/bin/python3"
 VENV="/usr/data/opencreator/sunrise-venv"
@@ -138,6 +152,9 @@ echo ""
 CURRENT_STEP="Completing installation"
 echo "[7/7] Completing installation..."
 
+"/usr/data/python-hf/bin/python3" -I "$PLUGIN_DIR/scripts/oc_navi.py" add "OC Notifier" 8888 "/" "M12,8A4,4 0 1,0 12,16A4,4 0 1,0 12,8M12,2A10,10 0 1,0 12,22A10,10 0 0,0 12,2Z" 91 ||
+    echo "WARNING: Mainsail menu not changed."
+echo "Web page: http://opencreatorsoc.local:8888/"
 echo "Plugin: $PLUGIN_DIR"
 echo "Virtual environment: $VENV"
 echo "Apprise: $APPRISE_VERSION"

@@ -10,6 +10,6 @@ VENV="/usr/data/opencreator/sunrise-venv"
     exit 1
 }
 
-OC_PLUGIN_DIR="$PLUGIN_DIR" sh "$INSTALL_SCRIPT"
+OC_PLUGIN_DIR="$PLUGIN_DIR" sh "$INSTALL_SCRIPT" --update
 echo "[OpenCreator Notifier] Virtual environment: $VENV"
 echo "[OpenCreator Notifier] Update preparation completed."

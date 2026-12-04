@@ -14,4 +14,7 @@ if [ -d "$VENV" ]; then
     rm -rf "$VENV"
 fi
 
+"/usr/data/python-hf/bin/python3" -I "$PLUGIN_DIR/scripts/oc_navi.py" remove "OC Notifier" 8888 "/" "M12,8A4,4 0 1,0 12,16A4,4 0 1,0 12,8M12,2A10,10 0 1,0 12,22A10,10 0 0,0 12,2Z" 91 ||
+    echo "WARNING: Mainsail menu not changed."
+
 echo "[OpenCreator Notifier] Configuration, custom macros and plugin data preserved."
