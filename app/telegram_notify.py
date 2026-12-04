@@ -19,7 +19,7 @@ import subprocess
 from apprise_sender import send_to_all
 from provider_manager import get_provider_definitions, validate_service
 from moonraker_config import write_generated_files
-from sbc_sync import push_custom_macros, resolve_host
+from sbc_sync import push_custom_macros, resolve_host, sbc_url
 from macro_manager import (
     scan_existing_macros, read_custom_macros,
     save_custom_macros, delete_custom_macro
@@ -310,8 +310,27 @@ def sync_macros_at_startup():
         time.sleep(60)
 
 
+_moonraker_checked = 0.0
+
+
+def moonraker_url():
+    """Moonraker base URL; in tunneled mode follow the SBC address."""
+    global MOONRAKER, _moonraker_checked
+
+    now = time.monotonic()
+    if "//127.0.0.1:" in MOONRAKER or now - _moonraker_checked < 60:
+        return MOONRAKER
+    _moonraker_checked = now
+
+    url = sbc_url()  # None while the SBC does not answer: keep the last one
+    if url and url != MOONRAKER:
+        logger.info("Moonraker address changed: %s -> %s", MOONRAKER, url)
+        MOONRAKER = url
+    return MOONRAKER
+
+
 def moonraker_query():
-    url = MOONRAKER + (
+    url = moonraker_url() + (
         "/printer/objects/query?"
         "print_stats&display_status&virtual_sdcard&extruder&heater_bed"
     )
@@ -322,7 +341,7 @@ def moonraker_query():
 
 
 def moonraker_server_info():
-    req = urllib.request.Request(MOONRAKER + "/server/info")
+    req = urllib.request.Request(moonraker_url() + "/server/info")
     with urllib.request.urlopen(req, timeout=5) as response:
         payload = json.loads(response.read().decode("utf-8"))
     return payload["result"]
