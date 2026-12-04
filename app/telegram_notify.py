@@ -19,7 +19,7 @@ import subprocess
 from apprise_sender import send_to_all
 from provider_manager import get_provider_definitions, validate_service
 from moonraker_config import write_generated_files
-from sbc_sync import push_custom_macros
+from sbc_sync import push_custom_macros, resolve_host
 from macro_manager import (
     scan_existing_macros, read_custom_macros,
     save_custom_macros, delete_custom_macro
@@ -369,7 +369,8 @@ def notification_ip_address():
         with open("/usr/data/opencreator/api-server.json", "r", encoding="utf-8") as f:
             settings = json.load(f)
         remote_host = str(settings.get("remote_host", "")).strip()
-        return str(ipaddress.ip_address(remote_host)) if remote_host else "Unavailable"
+        address = resolve_host(remote_host)
+        return str(address) if address else "Unavailable"
     except Exception:
         logger.exception("Could not detect Tunneled host IP")
         return "Unavailable"
@@ -771,7 +772,7 @@ def authenticate_moonraker_relay(handler):
                 settings = json.load(file)
             remote_host = str(settings.get("remote_host", "")).strip()
             if remote_host:
-                allowed = client_ip == ipaddress.ip_address(remote_host)
+                allowed = client_ip == resolve_host(remote_host)
 
         if not allowed:
             return False

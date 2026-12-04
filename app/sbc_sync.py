@@ -3,6 +3,8 @@
 import ipaddress
 import json
 import logging
+import socket
+import subprocess
 import urllib.error
 import urllib.request
 import uuid
@@ -13,16 +15,43 @@ logger = logging.getLogger("telegram_notify")
 API_CONFIG = "/usr/data/opencreator/api-server.json"
 INCLUDE = "[include notifier/notifier.cf[g]]"
 TIMEOUT = 4
+AVAHI_RESOLVER = "/opt/bin/avahi-resolve-host-name"
+
+
+def resolve_host(host):
+    """IP address object for a name or address, or None.
+
+    The Creator libc cannot resolve .local names: ask Avahi first.
+    """
+    host = str(host or "").strip()
+    if not host:
+        return None
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    try:
+        result = subprocess.run(
+            [AVAHI_RESOLVER, "-4", host], stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, universal_newlines=True, timeout=10)
+        parts = result.stdout.split()
+        if result.returncode == 0 and len(parts) >= 2:
+            return ipaddress.ip_address(parts[1])
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    try:
+        return ipaddress.ip_address(socket.gethostbyname(host))
+    except (OSError, ValueError):
+        return None
 
 
 def sbc_url():
     try:
         with open(API_CONFIG, encoding="utf-8") as f:
-            host = str(json.load(f).get("remote_host", "")).strip()
-        address = ipaddress.ip_address(host)
+            address = resolve_host(json.load(f).get("remote_host"))
     except (OSError, ValueError, AttributeError):
         return None
-    if address.is_loopback:
+    if address is None or address.is_loopback:
         return None
     host = "[%s]" % address.compressed if address.version == 6 else address.compressed
     return "http://%s:7125" % host

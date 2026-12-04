@@ -25,10 +25,13 @@ if [ -x "$MODE_SCRIPT" ]; then
         exit 1
     fi
 
-    OC_MOONRAKER_URL=$("$BASE_PYTHON" - "$API_CONFIG" <<'PYCONFIG'
-import ipaddress
+    OC_MOONRAKER_URL=$("$BASE_PYTHON" - "$API_CONFIG" "$PLUGIN_DIR/app" <<'PYCONFIG'
 import json
 import sys
+import time
+
+sys.path.append(sys.argv[2])
+from sbc_sync import resolve_host
 
 try:
     with open(sys.argv[1], encoding="utf-8") as f:
@@ -38,7 +41,14 @@ try:
     if not host:
         raise ValueError("remote_host is empty")
 
-    address = ipaddress.ip_address(host)
+    # At boot mDNS may need a while: retry for about a minute.
+    for attempt in range(12):
+        address = resolve_host(host)
+        if address:
+            break
+        time.sleep(5)
+    else:
+        raise ValueError("cannot resolve " + host)
     host = address.compressed
     if address.version == 6:
         host = f"[{host}]"

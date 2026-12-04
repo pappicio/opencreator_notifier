@@ -49,15 +49,13 @@ PY
 fi
 
 if [[ -z "$CREATOR_IP" ]]; then
-    read -r -p "Creator 5 IP address: " CREATOR_IP
-    [[ -n "$CREATOR_IP" ]] || die "Creator 5 IP address is required"
+    read -r -p "Creator 5 name or IP [opencreatorsoc.local]: " CREATOR_IP
+    CREATOR_IP="${CREATOR_IP:-opencreatorsoc.local}"
     python3 - "$MODE_MONITOR_CONFIG" "$CREATOR_IP" <<'PY'
-import ipaddress, json, os, sys
+import json, os, re, sys
 path, value = sys.argv[1:3]
-try:
-    ipaddress.ip_address(value)
-except ValueError:
-    raise SystemExit("Invalid Creator 5 IP address")
+if not re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*", value):
+    raise SystemExit("Invalid Creator 5 name or IP")
 data = {}
 if os.path.exists(path):
     with open(path, encoding="utf-8") as f:
@@ -75,10 +73,8 @@ PY
 fi
 
 python3 - "$CREATOR_IP" <<'PY'
-import ipaddress, sys
-try:
-    ipaddress.ip_address(sys.argv[1])
-except ValueError:
+import re, sys
+if not re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*", sys.argv[1]):
     raise SystemExit("Invalid creator_ip in Mode Monitor config")
 PY
 
@@ -136,9 +132,15 @@ pathlib.Path(source).write_text(json.dumps({"remote_host": data.get("remote_host
 PY
 
 REMOTE_HOST="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("remote_host",""))' "$WORK_DIR/creator-export.json")"
+# remote_host and creator_ip may be names: compare addresses.
+resolve_ipv4() { getent ahostsv4 "$1" 2>/dev/null | awk 'NR==1{print $1}' || true; }
+if [[ -n "$REMOTE_HOST" ]]; then
+    RESOLVED="$(resolve_ipv4 "$REMOTE_HOST")"
+    REMOTE_HOST="${RESOLVED:-$REMOTE_HOST}"
+fi
 LOCAL_SOURCE_IP=""
 if command -v ip >/dev/null 2>&1; then
-    LOCAL_SOURCE_IP="$(ip route get "$CREATOR_IP" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}' || true)"
+    LOCAL_SOURCE_IP="$(ip route get "$(resolve_ipv4 "$CREATOR_IP")" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}' || true)"
 fi
 if [[ -n "$REMOTE_HOST" && -n "$LOCAL_SOURCE_IP" && "$LOCAL_SOURCE_IP" != "$REMOTE_HOST" ]]; then
     say "WARNING: Creator 5 authorizes remote_host=${REMOTE_HOST}, but this host reaches it from ${LOCAL_SOURCE_IP}."
