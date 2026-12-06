@@ -96,7 +96,11 @@ def main():
     if link.is_symlink() and os.readlink(str(link)) in ours:
         remove(link)
 
-    printer_cfgs = [CONFIG / "printer.cfg"] + sorted(CONFIG.glob("printer.*.cfg"))
+    printer_cfgs = [
+        CONFIG / "printer.cfg",
+        CONFIG / "my-printer.cfg",
+        *sorted(CONFIG.glob("printer.*.cfg")),
+    ]
     for path in dict.fromkeys(printer_cfgs):
         strip(path, KLIPPER_INCLUDES)
 

@@ -17,18 +17,15 @@ for cmd in ssh python3 find grep cp mkdir awk; do need "$cmd"; done
 
 say "OpenCreator Notifier - Tunneled Integration"
 
-# Look only in $HOME/printer_data/config. Never use printer.cfg.
-BASE_CFG="${HOME}/printer_data/config/printer.base.cfg"
+# Use the standard Klipper configuration directory.
+CONFIG_DIR="${HOME}/printer_data/config"
+PRINTER_CFG="${CONFIG_DIR}/printer.cfg"
+MY_PRINTER_CFG="${CONFIG_DIR}/my-printer.cfg"
+BASE_CFG="${CONFIG_DIR}/printer.base.cfg"
 
-if [[ ! -f "$BASE_CFG" ]]; then
-    say "Not found: ${BASE_CFG}"
-    read -r -p "Enter the full path to printer.base.cfg: " BASE_CFG
-    [[ -f "$BASE_CFG" ]] || die "printer.base.cfg not found: $BASE_CFG"
-    [[ "$(basename "$BASE_CFG")" == "printer.base.cfg" ]] \
-        || die "Only printer.base.cfg is accepted. printer.cfg will never be used."
-fi
+[[ -d "$CONFIG_DIR" ]] || die "Klipper config directory not found: $CONFIG_DIR"
+[[ -f "$PRINTER_CFG" ]] || die "printer.cfg not found: $PRINTER_CFG"
 
-CONFIG_DIR="$(dirname "$BASE_CFG")"
 MODE_MONITOR_CONFIG="${CONFIG_DIR}/config.json"
 
 # Reuse creator_ip from Mode Monitor when present. Otherwise ask and save it there.
@@ -79,7 +76,7 @@ if not re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*", sys.argv[1]):
 PY
 
 say "Creator 5: ${CREATOR_IP}"
-say "Klipper config: ${BASE_CFG}"
+say "Klipper config: ${MY_PRINTER_CFG}"
 
 # Derive Klipper extras from the same user's home directory.
 USER_HOME="$HOME"
@@ -156,7 +153,8 @@ mkdir -p "${CONFIG_DIR}/backup" "$KLIPPY_EXTRAS" "${CONFIG_DIR}/oc_notifier" "${
 BACKUP_DIR="$(mktemp -d "${CONFIG_DIR}/backup/oc-notifier-tunneled-${STAMP}-XXXXXX")"
 
 # Back up only the files this installer is about to touch.
-for file in "$BASE_CFG" "$KLIPPY_EXTRAS/oc_notifier.py" \
+for file in "$BASE_CFG" "$PRINTER_CFG" "$MY_PRINTER_CFG" \
+            "$KLIPPY_EXTRAS/oc_notifier.py" \
             "$CONFIG_DIR/oc_notifier.cfg" "$CONFIG_DIR/oc_notifier/relay.json"; do
     if [[ -e "$file" ]]; then
         cp -a "$file" "$BACKUP_DIR/"
@@ -187,23 +185,89 @@ relay_token_file: ${CONFIG_DIR}/oc_notifier/relay.json
 [include notifier/notifier.cf[g]]
 EOF
 
-if ! grep -Eq '^[[:space:]]*\[include[[:space:]]+oc_notifier\.cfg[[:space:]]*\][[:space:]]*(#.*)?$' "$BASE_CFG"; then
-    printf '\n[include oc_notifier.cfg]\n' >> "$BASE_CFG"
-fi
+# Keep this integration's include in my-printer.cfg, not printer.base.cfg.
+CONFIG_DIR="$CONFIG_DIR" python3 - <<'PYCONFIG'
+import os
+import re
+from pathlib import Path
+
+config = Path(os.environ["CONFIG_DIR"])
+base = config / "printer.base.cfg"
+my_cfg = config / "my-printer.cfg"
+printer_cfg = config / "printer.cfg"
+
+def read(path):
+    return path.read_text(encoding="utf-8").splitlines(keepends=True) if path.exists() else []
+
+def is_include(line, name):
+    return bool(re.match(
+        rf"^\s*\[include\s+{re.escape(name)}\]\s*(?:[#;].*)?$",
+        line.rstrip("\r\n"),
+    ))
+
+# Remove only this plugin's legacy include from printer.base.cfg.
+if base.is_file():
+    lines = read(base)
+    updated = [line for line in lines if not is_include(line, "oc_notifier.cfg")]
+    if updated != lines:
+        base.write_text("".join(updated), encoding="utf-8")
+        print(f"Removed legacy Notifier include from {base}")
+
+# Ensure exactly one Notifier include in my-printer.cfg.
+lines = read(my_cfg)
+updated = []
+found = False
+for line in lines:
+    if is_include(line, "oc_notifier.cfg"):
+        if not found:
+            updated.append("[include oc_notifier.cfg]\n")
+            found = True
+    else:
+        updated.append(line)
+
+if not found:
+    if updated and updated[-1].strip():
+        updated.append("\n")
+    updated.append("[include oc_notifier.cfg]\n")
+
+my_cfg.write_text("".join(updated), encoding="utf-8")
+print(f"Updated {my_cfg}")
+
+# Ensure exactly one shared include immediately before SAVE_CONFIG.
+lines = read(printer_cfg)
+include = "[include my-printer.cfg]\n"
+updated = [line for line in lines if not is_include(line, "my-printer.cfg")]
+
+save_index = next(
+    (i for i, line in enumerate(updated) if "SAVE_CONFIG" in line),
+    None,
+)
+if save_index is None:
+    if updated and updated[-1].strip():
+        updated.append("\n")
+    updated.append(include)
+else:
+    updated.insert(save_index, include)
+
+printer_cfg.write_text("".join(updated), encoding="utf-8")
+print(f"Updated {printer_cfg}")
+PYCONFIG
 
 # Verify the managed configuration and module are present.
 grep -Eq '^[[:space:]]*\[oc_notifier\][[:space:]]*$' "$CONFIG_DIR/oc_notifier.cfg" \
     || die "Notifier Klipper section verification failed"
 grep -Eq '^[[:space:]]*remote_mode:[[:space:]]*True[[:space:]]*$' "$CONFIG_DIR/oc_notifier.cfg" \
     || die "Remote mode verification failed"
-grep -Fq '[include oc_notifier.cfg]' "$BASE_CFG" \
-    || die "printer.base.cfg include verification failed"
+grep -Eq '^[[:space:]]*\[include[[:space:]]+oc_notifier\.cfg[[:space:]]*\]' "$MY_PRINTER_CFG" \
+    || die "my-printer.cfg Notifier include verification failed"
+grep -Eq '^[[:space:]]*\[include[[:space:]]+my-printer\.cfg[[:space:]]*\]' "$PRINTER_CFG" \
+    || die "printer.cfg shared include verification failed"
 [[ -s "$KLIPPY_EXTRAS/oc_notifier.py" && -s "$CONFIG_DIR/oc_notifier/relay.json" ]] \
     || die "Installed module or relay token file is missing"
 
 say "Installation completed."
 say "Backup: ${BACKUP_DIR}"
-say "Klipper config: ${BASE_CFG}"
+say "Klipper config: ${MY_PRINTER_CFG}"
 say "Notifier module: ${KLIPPY_EXTRAS}/oc_notifier.py"
 say "Notifier config: ${CONFIG_DIR}/oc_notifier.cfg"
 say "Relay token stored locally; it was not displayed."
