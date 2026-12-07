@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 # OpenCreator Notifier - Tunneled Klipper integration
-# Run this installer on the remote Klipper host (Raspberry Pi, Radxa, or Linux).
+# Run this installer on the remote Klipper host (Raspberry Pi, Radxa, Orange Pi, or Linux).
 
 PLUGIN_DIR="/usr/data/opencreator/plugins/opencreator_notifier"
 REMOTE_MODULE="${PLUGIN_DIR}/klippy/oc_notifier.py"
@@ -13,7 +13,7 @@ say() { printf '\n%s\n' "$*"; }
 die() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "Required command not found: $1"; }
 
-for cmd in ssh python3 find grep cp mkdir awk; do need "$cmd"; done
+for cmd in ssh python3 find grep cp mkdir awk rm; do need "$cmd"; done
 
 say "OpenCreator Notifier - Tunneled Integration"
 
@@ -22,6 +22,7 @@ CONFIG_DIR="${HOME}/printer_data/config"
 PRINTER_CFG="${CONFIG_DIR}/printer.cfg"
 MY_PRINTER_CFG="${CONFIG_DIR}/my-printer.cfg"
 BASE_CFG="${CONFIG_DIR}/printer.base.cfg"
+STANDALONE_CFG="${CONFIG_DIR}/oc_notifier.cfg"
 
 [[ -d "$CONFIG_DIR" ]] || die "Klipper config directory not found: $CONFIG_DIR"
 [[ -f "$PRINTER_CFG" ]] || die "printer.cfg not found: $PRINTER_CFG"
@@ -75,7 +76,32 @@ if not re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*", sys.argv[1]):
     raise SystemExit("Invalid creator_ip in Mode Monitor config")
 PY
 
-say "Creator 5: ${CREATOR_IP}"
+resolve_ipv4() {
+    local host="$1"
+    local ip=""
+    ip="$(getent ahostsv4 "$host" 2>/dev/null | awk 'NR==1{print $1}' || true)"
+    if [[ -z "$ip" ]]; then
+        ip="$(python3 - "$host" <<'PY' 2>/dev/null || true
+import socket, sys
+try:
+    infos = socket.getaddrinfo(sys.argv[1], None, socket.AF_INET, socket.SOCK_STREAM)
+    if infos:
+        print(infos[0][4][0])
+except Exception:
+    pass
+PY
+)"
+    fi
+    printf '%s' "$ip"
+}
+
+CREATOR_RESOLVED_IP="$(resolve_ipv4 "$CREATOR_IP")"
+[[ -n "$CREATOR_RESOLVED_IP" ]] || die "Unable to resolve IPv4 address for Creator 5 host: ${CREATOR_IP}"
+
+BACKEND_URL="http://${CREATOR_RESOLVED_IP}:8888/api/macro-event"
+
+say "Creator 5 host: ${CREATOR_IP} (IP: ${CREATOR_RESOLVED_IP})"
+say "Backend URL: ${BACKEND_URL}"
 say "Klipper config: ${MY_PRINTER_CFG}"
 
 # Derive Klipper extras from the same user's home directory.
@@ -94,12 +120,12 @@ fi
 
 say "Klipper extras: ${KLIPPY_EXTRAS}"
 
-read -r -p "Creator 5 SSH username [root]: " SSH_USER
-SSH_USER="${SSH_USER:-root}"
+read -r -p "Creator 5 SSH username [opencreator]: " SSH_USER
+SSH_USER="${SSH_USER:-opencreator}"
 read -r -p "Creator 5 SSH port [22]: " SSH_PORT
 SSH_PORT="${SSH_PORT:-22}"
 [[ "$SSH_PORT" =~ ^[0-9]+$ ]] || die "Invalid SSH port"
-SSH_TARGET="${SSH_USER}@${CREATOR_IP}"
+SSH_TARGET="${SSH_USER}@${CREATOR_RESOLVED_IP}"
 SSH_OPTS=(-p "$SSH_PORT" -o ConnectTimeout=10 -o ServerAliveInterval=5)
 
 say "Connecting to ${SSH_TARGET}. SSH will prompt for the password if needed."
@@ -129,15 +155,13 @@ pathlib.Path(source).write_text(json.dumps({"remote_host": data.get("remote_host
 PY
 
 REMOTE_HOST="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("remote_host",""))' "$WORK_DIR/creator-export.json")"
-# remote_host and creator_ip may be names: compare addresses.
-resolve_ipv4() { getent ahostsv4 "$1" 2>/dev/null | awk 'NR==1{print $1}' || true; }
 if [[ -n "$REMOTE_HOST" ]]; then
     RESOLVED="$(resolve_ipv4 "$REMOTE_HOST")"
     REMOTE_HOST="${RESOLVED:-$REMOTE_HOST}"
 fi
 LOCAL_SOURCE_IP=""
 if command -v ip >/dev/null 2>&1; then
-    LOCAL_SOURCE_IP="$(ip route get "$(resolve_ipv4 "$CREATOR_IP")" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}' || true)"
+    LOCAL_SOURCE_IP="$(ip route get "$CREATOR_RESOLVED_IP" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}' || true)"
 fi
 if [[ -n "$REMOTE_HOST" && -n "$LOCAL_SOURCE_IP" && "$LOCAL_SOURCE_IP" != "$REMOTE_HOST" ]]; then
     say "WARNING: Creator 5 authorizes remote_host=${REMOTE_HOST}, but this host reaches it from ${LOCAL_SOURCE_IP}."
@@ -152,14 +176,17 @@ STAMP="$(date +%Y%m%d-%H%M%S)"
 mkdir -p "${CONFIG_DIR}/backup" "$KLIPPY_EXTRAS" "${CONFIG_DIR}/oc_notifier" "${CONFIG_DIR}/notifier"
 BACKUP_DIR="$(mktemp -d "${CONFIG_DIR}/backup/oc-notifier-tunneled-${STAMP}-XXXXXX")"
 
-# Back up only the files this installer is about to touch.
+# Back up only the files this installer is about to touch (never oc_notifier.cfg).
 for file in "$BASE_CFG" "$PRINTER_CFG" "$MY_PRINTER_CFG" \
             "$KLIPPY_EXTRAS/oc_notifier.py" \
-            "$CONFIG_DIR/oc_notifier.cfg" "$CONFIG_DIR/oc_notifier/relay.json"; do
+            "$CONFIG_DIR/oc_notifier/relay.json"; do
     if [[ -e "$file" ]]; then
         cp -a "$file" "$BACKUP_DIR/"
     fi
 done
+
+# Destroy oc_notifier.cfg without backing it up.
+rm -f "$STANDALONE_CFG"
 
 cp "$WORK_DIR/oc_notifier.py" "$KLIPPY_EXTRAS/oc_notifier.py"
 
@@ -174,29 +201,29 @@ os.replace(tmp, path)
 PY
 unset TOKEN
 
-cat > "$CONFIG_DIR/oc_notifier.cfg" <<EOF
-# OpenCreator Notifier - Tunneled integration
+NOTIFIER_BLOCK="# OpenCreator Notifier - Tunneled integration
 [oc_notifier]
-backend_url: http://${CREATOR_IP}:8888/api/macro-event
+backend_url: ${BACKEND_URL}
 remote_mode: True
 relay_token_file: ${CONFIG_DIR}/oc_notifier/relay.json
 
 # Custom macros copied from the Creator 5 (SoC mode); optional include.
 [include notifier/notifier.cf[g]]
-EOF
+"
 
-# Keep this integration's include in my-printer.cfg, not printer.base.cfg.
-CONFIG_DIR="$CONFIG_DIR" python3 - <<'PYCONFIG'
+# Remove [include oc_notifier.cfg] only from *.cfg files (excluding backup and .conflict),
+# strip any existing [oc_notifier] block, and recreate the block fresh in my-printer.cfg.
+CONFIG_DIR="$CONFIG_DIR" NOTIFIER_BLOCK="$NOTIFIER_BLOCK" python3 - <<'PYCONFIG'
 import os
 import re
 from pathlib import Path
 
 config = Path(os.environ["CONFIG_DIR"])
-base = config / "printer.base.cfg"
+notifier_block = os.environ["NOTIFIER_BLOCK"].lstrip("\n")
 my_cfg = config / "my-printer.cfg"
 printer_cfg = config / "printer.cfg"
 
-def read(path):
+def read_lines(path):
     return path.read_text(encoding="utf-8").splitlines(keepends=True) if path.exists() else []
 
 def is_include(line, name):
@@ -205,36 +232,77 @@ def is_include(line, name):
         line.rstrip("\r\n"),
     ))
 
-# Remove only this plugin's legacy include from printer.base.cfg.
-if base.is_file():
-    lines = read(base)
-    updated = [line for line in lines if not is_include(line, "oc_notifier.cfg")]
-    if updated != lines:
-        base.write_text("".join(updated), encoding="utf-8")
-        print(f"Removed legacy Notifier include from {base}")
+def strip_oc_notifier_block(lines_list):
+    out = []
+    skipping = False
+    pending_header_comment = None
 
-# Ensure exactly one Notifier include in my-printer.cfg.
-lines = read(my_cfg)
-updated = []
-found = False
-for line in lines:
-    if is_include(line, "oc_notifier.cfg"):
-        if not found:
-            updated.append("[include oc_notifier.cfg]\n")
-            found = True
-    else:
-        updated.append(line)
+    for line in lines_list:
+        stripped = line.strip()
 
-if not found:
-    if updated and updated[-1].strip():
-        updated.append("\n")
-    updated.append("[include oc_notifier.cfg]\n")
+        if not skipping and re.match(r"^#\s*OpenCreator Notifier\b", stripped):
+            pending_header_comment = line
+            continue
 
-my_cfg.write_text("".join(updated), encoding="utf-8")
-print(f"Updated {my_cfg}")
+        if re.match(r"^\[oc_notifier\]\s*(?:[#;].*)?$", stripped):
+            skipping = True
+            pending_header_comment = None
+            continue
+
+        if skipping:
+            if re.match(r"^\[[^\]/]+\]\s*(?:[#;].*)?$", stripped):
+                skipping = False
+                out.append(line)
+            continue
+
+        if pending_header_comment is not None:
+            out.append(pending_header_comment)
+            pending_header_comment = None
+
+        out.append(line)
+
+    if pending_header_comment is not None:
+        out.append(pending_header_comment)
+
+    cleaned = []
+    blank_run = 0
+    for line in out:
+        if line.strip() == "":
+            blank_run += 1
+            if blank_run <= 2:
+                cleaned.append(line)
+        else:
+            blank_run = 0
+            cleaned.append(line)
+
+    return cleaned
+
+# Remove [include oc_notifier.cfg] only from .cfg files (excluding backup and .conflict).
+for cfg_file in config.rglob("*.cfg"):
+    rel_parts = cfg_file.relative_to(config).parts
+    if "backup" in rel_parts or cfg_file.name.endswith(".conflict"):
+        continue
+    orig_lines = read_lines(cfg_file)
+    filtered = [line for line in orig_lines if not is_include(line, "oc_notifier.cfg")]
+    if filtered != orig_lines:
+        cfg_file.write_text("".join(filtered), encoding="utf-8")
+        print(f"Removed [include oc_notifier.cfg] from {cfg_file}")
+
+# Strip any existing [oc_notifier] block in my-printer.cfg and append a clean one.
+existing_my_lines = read_lines(my_cfg)
+stripped_lines = strip_oc_notifier_block(existing_my_lines)
+base_text = "".join(stripped_lines).rstrip("\r\n")
+
+if base_text:
+    final_text = f"{base_text}\n\n{notifier_block.rstrip()}\n"
+else:
+    final_text = f"{notifier_block.rstrip()}\n"
+
+my_cfg.write_text(final_text, encoding="utf-8")
+print(f"Recreated [oc_notifier] block in {my_cfg}")
 
 # Ensure exactly one shared include immediately before SAVE_CONFIG.
-lines = read(printer_cfg)
+lines = read_lines(printer_cfg)
 include = "[include my-printer.cfg]\n"
 updated = [line for line in lines if not is_include(line, "my-printer.cfg")]
 
@@ -253,13 +321,13 @@ printer_cfg.write_text("".join(updated), encoding="utf-8")
 print(f"Updated {printer_cfg}")
 PYCONFIG
 
-# Verify the managed configuration and module are present.
-grep -Eq '^[[:space:]]*\[oc_notifier\][[:space:]]*$' "$CONFIG_DIR/oc_notifier.cfg" \
-    || die "Notifier Klipper section verification failed"
-grep -Eq '^[[:space:]]*remote_mode:[[:space:]]*True[[:space:]]*$' "$CONFIG_DIR/oc_notifier.cfg" \
-    || die "Remote mode verification failed"
-grep -Eq '^[[:space:]]*\[include[[:space:]]+oc_notifier\.cfg[[:space:]]*\]' "$MY_PRINTER_CFG" \
-    || die "my-printer.cfg Notifier include verification failed"
+# Verify core integration files/sections.
+grep -Eq '^[[:space:]]*\[oc_notifier\][[:space:]]*$' "$MY_PRINTER_CFG" \
+    || die "Notifier Klipper section verification in my-printer.cfg failed"
+grep -Eq "^[[:space:]]*backend_url:[[:space:]]*${BACKEND_URL//./\\.}[[:space:]]*$" "$MY_PRINTER_CFG" \
+    || die "backend_url verification in my-printer.cfg failed"
+grep -Eq '^[[:space:]]*remote_mode:[[:space:]]*True[[:space:]]*$' "$MY_PRINTER_CFG" \
+    || die "Remote mode verification in my-printer.cfg failed"
 grep -Eq '^[[:space:]]*\[include[[:space:]]+my-printer\.cfg[[:space:]]*\]' "$PRINTER_CFG" \
     || die "printer.cfg shared include verification failed"
 [[ -s "$KLIPPY_EXTRAS/oc_notifier.py" && -s "$CONFIG_DIR/oc_notifier/relay.json" ]] \
@@ -269,7 +337,6 @@ say "Installation completed."
 say "Backup: ${BACKUP_DIR}"
 say "Klipper config: ${MY_PRINTER_CFG}"
 say "Notifier module: ${KLIPPY_EXTRAS}/oc_notifier.py"
-say "Notifier config: ${CONFIG_DIR}/oc_notifier.cfg"
 say "Relay token stored locally; it was not displayed."
 say
 read -r -p "Restart Klipper now? [Y/n]: " restart_answer
