@@ -33,7 +33,7 @@ echo "Plugin directory: $PLUGIN_DIR"
 echo ""
 
 CURRENT_STEP="Checking system requirements"
-echo "[1/7] Checking system requirements..."
+echo "[1/8] Checking system requirements..."
 
 if [ ! -x "$BASE_PYTHON" ]; then
     echo "ERROR: Python not found: $BASE_PYTHON" >&2
@@ -46,7 +46,7 @@ echo "[SUCCESS] System requirements checked."
 echo ""
 
 CURRENT_STEP="Preparing plugin directories"
-echo "[2/7] Preparing plugin directories..."
+echo "[2/8] Preparing plugin directories..."
 
 mkdir -p "$DATA_DIR" "$PLUGIN_DIR/backup"
 echo "Persistent data directory: $DATA_DIR"
@@ -83,13 +83,13 @@ echo "[SUCCESS] Persistent data directory ready."
 echo ""
 
 CURRENT_STEP="Removing legacy links and includes"
-echo "[3/7] Removing legacy links and includes..."
+echo "[3/8] Removing legacy links and includes..."
 OC_PLUGIN_DIR="$PLUGIN_DIR" "$BASE_PYTHON" "$PLUGIN_DIR/app/cleanup_legacy.py"
 echo "[SUCCESS] Legacy cleanup completed."
 echo ""
 
 CURRENT_STEP="Creating Python virtual environment"
-echo "[4/7] Creating Python virtual environment..."
+echo "[4/8] Creating Python virtual environment..."
 
 mkdir -p "$(dirname "$VENV")"
 
@@ -114,7 +114,7 @@ echo "[SUCCESS] Python virtual environment ready."
 echo ""
 
 CURRENT_STEP="Installing Apprise and dependencies"
-echo "[5/7] Installing Apprise and dependencies..."
+echo "[5/8] Installing Apprise and dependencies..."
 
 if "$VENV/bin/python" -c \
     "import apprise; assert apprise.__version__ == '$APPRISE_VERSION'" \
@@ -133,7 +133,7 @@ echo "[SUCCESS] Apprise installation completed."
 echo ""
 
 CURRENT_STEP="Verifying installed packages"
-echo "[6/7] Verifying installed packages..."
+echo "[6/8] Verifying installed packages..."
 
 "$VENV/bin/python" - <<'PYVERIFY'
 import apprise
@@ -150,10 +150,18 @@ echo "[SUCCESS] Package verification passed."
 echo ""
 
 CURRENT_STEP="Completing installation"
-echo "[7/7] Completing installation..."
+echo "[7/8] Completing installation..."
 
 "/usr/data/python-hf/bin/python3" -I "$PLUGIN_DIR/scripts/oc_navi.py" add "OC Notifier" 8888 "/" "M12,8A4,4 0 1,0 12,16A4,4 0 1,0 12,8M12,2A10,10 0 1,0 12,22A10,10 0 0,0 12,2Z" 91 ||
     echo "WARNING: Mainsail menu not changed."
+echo "[SUCCESS] Plugin ready."
+echo ""
+
+CURRENT_STEP="SBC tunneled integration"
+echo "[8/8] SBC tunneled integration..."
+OC_PLUGIN_DIR="$PLUGIN_DIR" sh "$PLUGIN_DIR/scripts/install_sbc.sh" ||
+    echo "WARNING: SBC not configured (SoC install is complete)."
+echo ""
 echo "Web page: http://opencreatorsoc.local:8888/"
 echo "Plugin: $PLUGIN_DIR"
 echo "Virtual environment: $VENV"

@@ -155,42 +155,17 @@ The installation process:
 
 
 
-### Additional Installation for Tunneled Mode
+### Tunneled Mode (external Klipper host)
 
-If Klipper runs on an external Linux host (Raspberry Pi, Radxa, or another compatible system), an additional integration step is required.
+Nothing extra to run. If an SBC (Raspberry, Radxa, Orange Pi...) answers on Moonraker (`remote_host` in `api-server.json`, default `opencreatorsbc.local`), `install.sh` / `oc-plugin install|update` on the Creator 5 also configures it over SSH:
 
-If Klipper runs on an external Linux host (Raspberry Pi, Radxa, or another compatible system), an additional integration step is required.
+- asks SBC SSH user (default `pi`), port (default `22`) and password, every time;
+- installs the Klipper module in `~/klipper/klippy/plugins`, the relay token and the `[oc_notifier]` include (backups in `~/printer_data/config/backup/`);
+- restarts Klipper, unless a print is in progress (then restart it manually afterwards).
 
-The installation script is available [here](https://github.com/pappicio/opencreator_notifier/blob/main/tunneled_notifier_integration/install-tunneled-integration.sh).
+If no SBC answers, only the SoC part is installed. Notification provider credentials stay on the Creator 5; Apprise is not needed on the SBC. To redo only the SBC step: `sh scripts/install_sbc.sh` in the plugin folder.
 
-The same script is also included in the OpenCreator Notifier plugin folder.
-
-and also included into plugin, so ypu can find it aldo into notifier plugin folder
-
-1. Install OpenCreator Notifier on Creator 5 using the Plugin Manager.
-2. Copy `install-tunneled-integration.sh` from the repository to the external Klipper host.
-3. Run the script:
-
-```bash
-chmod +x install-tunneled-integration.sh
-./install-tunneled-integration.sh
-```
-
-The installer automatically detects the Creator 5 IP from the Klipper Mode Monitor configuration when available. Otherwise, it asks for the IP address and can save it in the Mode Monitor configuration.
-
-It then connects to Creator 5 over SSH and retrieves the Klipper integration component and its dedicated relay token.
-
-The installer configures the external Klipper host, adds the required include to `printer.base.cfg`, creates backups of modified files, verifies the installation, and offers to restart Klipper. Pressing Enter accepts the default restart.
-
-**Important:**
-- The installer modifies `printer.base.cfg`, never `printer.cfg`.
-- Notification provider credentials remain on Creator 5.
-- Apprise is not required on the external host.
-- This integration is required only for Tunneled Mode. SOC Mode works locally without it.
-
-After installation, execute a monitored macro on the external host to test notification delivery.
-
-
+---
 
 ## Python Environment
 
