@@ -6,6 +6,20 @@ The plugin integrates with Moonraker and Klipper while keeping its application, 
 
 ---
 
+## Native core (v0.7)
+
+The resident service is now a native C binary (`scripts/oc-notifier`): web UI, SSH login,
+Moonraker monitor, macro handling and config. Python + Apprise are started **only while a
+notification is being sent** (`app/oc_sender.py`) and exit right after; provider
+definitions/validation use `app/oc_providers.py` the same way.
+
+Build (on the Ubuntu VM with the Creator 5 toolchain):
+
+    make CROSS_COMPILE=/path/to/mips-xburst2-linux-gnu-
+
+If the toolchain has no static `libcrypt.a`, use `make STATIC=0 ...`.
+Limits: webcam snapshot URLs must be `http://` (no TLS in the native core).
+
 ## Features
 
 - Notifications through Apprise: Discord, Email (SMTP), Google Chat, Gotify, Matrix, Mattermost, Microsoft Teams, ntfy, Pushover, Slack and Telegram.

@@ -1,53 +1,68 @@
+"""Notification delivery without keeping Apprise in memory.
+
+The notifier process never imports Apprise: every delivery runs
+oc_sender.py in a short-lived child process (same interpreter, i.e. the
+plugin virtual environment) that exits when it is done.
+"""
+import json
 import logging
-import apprise
+import os
+import subprocess
+import sys
 
 logger = logging.getLogger("opencreator.notifier")
 
-
-
-def send_to_service(service, title, message, attachment=None):
-    if not service.get("enabled", True):
-        return False, "Service disabled"
-
-    url = str(service.get("url", "")).strip()
-    if not url:
-        return False, "Service URL not configured"
-
-    notifier = apprise.Apprise()
-
-    if not notifier.add(url):
-        return False, "Invalid service configuration"
-
-    try:
-        result = notifier.notify(
-            title=title,
-            body=message,
-            attach=attachment
-        )
-        if result:
-            return True, "Notification sent"
-        return False, "Notification delivery failed"
-    except Exception as exc:
-        logger.exception("Apprise delivery failed")
-        return False, str(exc)
+HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "oc_sender.py")
+SEND_TIMEOUT = 180
 
 
 def send_to_all(services, title, message, attachment=None):
-    results = []
+    enabled = [s for s in services if s.get("enabled", True)]
+    if not enabled:
+        return []
 
-    for service in services:
-        if not service.get("enabled", True):
-            continue
-
-        success, detail = send_to_service(
-            service, title, message, attachment
-        )
-
-        results.append({
-            "id": service.get("id", ""),
-            "name": service.get("name", "Unnamed"),
-            "success": success,
+    def failure(detail):
+        return [{
+            "id": s.get("id", ""),
+            "name": s.get("name", "Unnamed"),
+            "success": False,
             "message": detail
-        })
+        } for s in enabled]
 
-    return results
+    job = {
+        "services": enabled,
+        "title": title,
+        "message": message,
+        "attachment": attachment
+    }
+
+    try:
+        proc = subprocess.run(
+            [sys.executable, HELPER],
+            input=json.dumps(job).encode("utf-8"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=SEND_TIMEOUT,
+            check=False
+        )
+    except subprocess.TimeoutExpired:
+        logger.warning("Notification helper timed out")
+        return failure("Notification helper timed out")
+    except OSError as exc:
+        logger.warning("Notification helper could not start: %s", exc)
+        return failure("Notification helper could not start")
+
+    if proc.returncode != 0:
+        tail = proc.stderr.decode("utf-8", "replace").strip().splitlines()[-1:]
+        logger.warning("Notification helper failed (exit %s): %s",
+                       proc.returncode, " ".join(tail))
+        return failure("Notification helper failed")
+
+    try:
+        results = json.loads(proc.stdout.decode("utf-8"))
+        if not isinstance(results, list):
+            raise ValueError("unexpected output")
+        return results
+    except ValueError as exc:
+        logger.warning("Notification helper returned invalid data: %s", exc)
+        return failure("Notification helper returned invalid data")

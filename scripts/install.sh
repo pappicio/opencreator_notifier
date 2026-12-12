@@ -32,6 +32,14 @@ echo "=========================================="
 echo "Plugin directory: $PLUGIN_DIR"
 echo ""
 
+CURRENT_STEP="Checking native binary"
+if [ ! -f "$PLUGIN_DIR/scripts/oc-notifier" ]; then
+    echo "ERROR: native binary missing: $PLUGIN_DIR/scripts/oc-notifier" >&2
+    echo "Build it first: make CROSS_COMPILE=<toolchain>/mips-xburst2-linux-gnu-" >&2
+    exit 1
+fi
+chmod +x "$PLUGIN_DIR/scripts/oc-notifier" 2>/dev/null || true
+
 CURRENT_STEP="Checking system requirements"
 echo "[1/8] Checking system requirements..."
 
