@@ -33,6 +33,7 @@
 #include <dirent.h>
 
 #include "json.h"
+#include <malloc.h>
 #include "macros.h"
 #include "util.h"
 
@@ -1122,6 +1123,7 @@ static void *monitor_thread(void *arg)
             }
         }
         json_free(cfg);
+        malloc_trim(0);   /* give the freed Moonraker JSON back to the system */
         sleep((unsigned)interval);
     }
     return NULL;
@@ -3242,6 +3244,10 @@ int main(void)
     log_open(LOG_FILE);
     signal(SIGTERM, on_term);
     signal(SIGINT, on_term);
+
+    /* one heap for all threads: connection/send threads would each keep their own arena */
+    mallopt(M_ARENA_MAX, 1);
+    mallopt(M_TRIM_THRESHOLD, 64 * 1024);
 
     config = default_config();
     load_config();
