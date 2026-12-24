@@ -169,6 +169,14 @@ button.secondary{background:#465363}
 <button type="button" class="secondary" onclick="openMacroPage('custom')" data-i18n="custom_macros">Custom Macros</button>
 </div>
 </section>
+<section class="card">
+<h2 data-i18n="plugin_notifications">Plugin Notifications</h2>
+<p class="sub" data-i18n="plugin_notifications_intro">Plugins appear here the first time they send a notification.</p>
+<label class="check"><input id="enable_plugins" type="checkbox" checked onchange="setPluginsEnabled(this.checked)"> <span data-i18n="enable_plugins">Plugins: accept notifications</span></label>
+<p class="muted" data-i18n="plugin_trust_note">Whoever Moonraker trusts (trusted_clients) can send notifications and run macros from here.</p>
+<div id="plugin_list"></div>
+<div id="pluginNotice" role="status"></div>
+</section>
 <section id="macroExistingPage" class="card page-panel" hidden>
 <div class="macro-title"><h2 data-i18n="existing_macros">Existing Macros</h2><div class="macro-toolbar"><button type="button" class="secondary" onclick="loadExistingMacros()" data-i18n="refresh">Refresh</button><button type="button" class="secondary" onclick="closeMacroPages()" data-i18n="back_main">Back to Main Page</button></div></div>
 <p class="sub" data-i18n="existing_macros_intro">Macros reachable from printer.cfg. The notifier.cfg custom-macro file is excluded.</p>
@@ -338,6 +346,7 @@ function applyLanguage(pack) {
   });
   if (typeof renderProviders === 'function') renderProviders();
   if (typeof renderServices === 'function') renderServices();
+  if (typeof renderPlugins === 'function') renderPlugins();
   if (typeof renderMacroRoute === 'function' &&
       (window.location.hash === '#/existing' || window.location.hash === '#/custom')) {
     renderMacroRoute();
@@ -603,6 +612,91 @@ function renderServices() {
   });
 }
 
+let notifierPlugins = [];
+
+function applyPlugins(data) {
+  notifierPlugins = data.plugins || [];
+  document.getElementById('enable_plugins').checked = data.enabled !== false;
+}
+function setPluginsEnabled(on) {
+  return changePlugin('/api/plugins', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({enabled: on})
+  });
+}
+
+async function loadPlugins() {
+  try {
+    applyPlugins(await api('/api/plugins'));
+    renderPlugins();
+  } catch(error) {
+    document.getElementById('pluginNotice').textContent = tr('error_prefix', 'Error: ') + error.message;
+  }
+}
+
+function renderPlugins() {
+  const target = document.getElementById('plugin_list');
+  target.innerHTML = '';
+  if (!notifierPlugins.length) {
+    const empty = document.createElement('p');
+    empty.className = 'muted';
+    empty.textContent = tr('no_plugins', 'No plugin has sent notifications yet.');
+    target.appendChild(empty);
+    return;
+  }
+  notifierPlugins.forEach(plugin => {
+    const card = document.createElement('div');
+    card.className = 'service-card';
+    const head = document.createElement('div');
+    head.className = 'service-head';
+    const title = document.createElement('strong');
+    title.textContent = plugin.id;
+
+    const actions = document.createElement('div');
+    actions.className = 'service-actions';
+    const label = document.createElement('label');
+    label.className = 'check';
+    const enabled = document.createElement('input');
+    enabled.type = 'checkbox';
+    enabled.checked = plugin.enabled;
+    enabled.disabled = !document.getElementById('enable_plugins').checked;
+    enabled.addEventListener('change', () => changePlugin('/api/plugins', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({id: plugin.id, enabled: enabled.checked})
+    }));
+    label.append(enabled, document.createTextNode(tr('enabled', 'Enabled')));
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'secondary';
+    remove.textContent = tr('remove', 'Remove');
+    remove.addEventListener('click', () =>
+      changePlugin('/api/plugins/' + encodeURIComponent(plugin.id), {method: 'DELETE'}));
+    actions.append(label, remove);
+    head.append(title, actions);
+
+    const info = document.createElement('p');
+    info.className = 'muted';
+    info.textContent = tr('plugin_last', 'Last notification:') + ' ' +
+      (plugin.last ? new Date(plugin.last * 1000).toLocaleString(currentLanguage) : '-');
+    card.append(head, info);
+    target.appendChild(card);
+  });
+}
+
+async function changePlugin(url, options) {
+  const notice = document.getElementById('pluginNotice');
+  try {
+    applyPlugins(await api(url, options));
+    notice.textContent = '';
+    renderPlugins();
+  } catch(error) {
+    await loadPlugins();
+    notice.textContent = tr('error_prefix', 'Error: ') + error.message;
+  }
+}
+
 async function persistServices(nextServices) {
   await api('/api/config', {
     method: 'POST',
@@ -721,6 +815,7 @@ async function loadConfig() {
   }
 
   renderServices();
+  await loadPlugins();
   configureStatusTimer(c.web_refresh_interval);
 }
 

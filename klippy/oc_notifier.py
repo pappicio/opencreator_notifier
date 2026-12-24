@@ -1,11 +1,13 @@
 # OpenCreator Notifier - Klipper macro execution relay.
 import base64
+import http.server
 import json
 import logging
 import os
 import queue
 import socket
 import threading
+import urllib.error
 import urllib.request
 from urllib.parse import urlparse, urlunparse
 
@@ -13,6 +15,74 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_CREATOR_HOST = "opencreatorsoc.local"
 DEFAULT_RELAY_TOKEN_FILE = "/home/pi/printer_data/config/oc_notifier/relay.json"
+
+
+PLUGIN_PATH = "/api/plugin-event"
+PLUGIN_BODY_MAX = 3 * 1024 * 1024
+
+
+class PluginRelay(http.server.BaseHTTPRequestHandler):
+    """On the SBC: plugins call 127.0.0.1:8888 as on the Creator, this forwards to it."""
+    timeout = 10
+    notifier = None
+
+    def _reply(self, status, body):
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        try:
+            size = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            size = 0
+        if self.path != PLUGIN_PATH or self.headers.get("Origin"):
+            return self._reply(404, b'{"error": "Not found"}')
+        if not 0 < size <= PLUGIN_BODY_MAX:
+            return self._reply(400, b'{"error": "Invalid plugin event size"}')
+        data = self.rfile.read(size)
+        notifier = PluginRelay.notifier
+        if not notifier.creator_ready():
+            return self._reply(503, b'{"error": "Creator not found on the network"}')
+        target = urlunparse(urlparse(notifier.backend_url)._replace(path=PLUGIN_PATH, query="", fragment=""))
+        request = urllib.request.Request(
+            target, data=data, method="POST", headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request, timeout=8) as response:
+                status, body = response.status, response.read(65536)
+        except urllib.error.HTTPError as exc:
+            status, body = exc.code, exc.read(65536)
+        except Exception as exc:
+            logger.warning("Creator notifier not reachable: %s", exc)
+            notifier.creator_found = False
+            status, body = 503, b'{"error": "Creator notifier not reachable"}'
+        self._reply(status, body)
+
+    def log_message(self, *args):
+        pass
+
+
+class PluginRelayServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+
+# One per process: Klipper RESTART builds the objects again in the same process.
+_relay_server = None
+
+
+def start_plugin_relay(notifier, port):
+    global _relay_server
+    PluginRelay.notifier = notifier
+    if _relay_server is not None:
+        return
+    try:
+        _relay_server = PluginRelayServer(("127.0.0.1", port), PluginRelay)
+    except OSError as exc:
+        logger.warning("Plugin relay not started on port %d: %s", port, exc)
+        return
+    threading.Thread(target=_relay_server.serve_forever, name="oc-plugin-relay", daemon=True).start()
 
 
 class OCNotifier:
@@ -36,8 +106,10 @@ class OCNotifier:
         self._queue = queue.Queue(maxsize=128)
         self._wrapped = set()
 
+        self.creator_found = False
         if self.remote_mode:
             self._apply_tunneled_host_ip()
+            start_plugin_relay(self, config.getint("relay_port", 8888))
 
         self._worker = threading.Thread(
             target=self._worker_loop, name="oc-notifier-relay", daemon=True
@@ -79,6 +151,7 @@ class OCNotifier:
         resolved_ip = self._resolve_ipv4(self.creator_host)
         if not resolved_ip:
             return
+        self.creator_found = True
         new_url = self._replace_url_host(self.backend_url, resolved_ip)
         if new_url and new_url != self.backend_url:
             logger.info(
@@ -88,6 +161,12 @@ class OCNotifier:
                 resolved_ip,
             )
             self.backend_url = new_url
+
+    def creator_ready(self):
+        """Looks the Creator up again if it was off, or stopped answering."""
+        if not self.creator_found:
+            self._apply_tunneled_host_ip()
+        return self.creator_found
 
     def _get_preferences(self):
         try:
@@ -142,6 +221,8 @@ class OCNotifier:
         while True:
             name = self._queue.get()
             try:
+                if self.remote_mode and not self.creator_ready():
+                    raise ConnectionError("Creator not found on the network")
                 token = self._relay_token()
                 auth = base64.b64encode((token + ":").encode("utf-8")).decode("ascii")
                 body = json.dumps({"name": name}).encode("utf-8")
@@ -157,6 +238,7 @@ class OCNotifier:
                 with urllib.request.urlopen(request, timeout=5) as response:
                     response.read(1024)
             except Exception:
+                self.creator_found = False
                 logger.exception("Macro notification relay failed for %s", name)
             finally:
                 self._queue.task_done()

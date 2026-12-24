@@ -4,6 +4,12 @@
   "native_name": "Italiano",
   "version": 2,
   "interface": {
+    "plugin_notifications": "Notifiche dai plugin",
+    "plugin_notifications_intro": "I plugin compaiono qui la prima volta che inviano una notifica.",
+    "enable_plugins": "Plugins: accetta notifiche",
+    "plugin_trust_note": "Chi è fidato per Moonraker (trusted_clients) può inviare notifiche ed eseguire macro da qui.",
+    "no_plugins": "Nessun plugin ha ancora inviato notifiche.",
+    "plugin_last": "Ultima notifica:",
     "title": "OpenCreator Notifier",
     "subtitle": "OpenCreator · Creator 5",
     "language": "Lingua interfaccia",

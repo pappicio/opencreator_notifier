@@ -185,6 +185,8 @@ static Json *default_config(void)
     jset(c, "progress_screenshot", jbool(0));
     jset(c, "poll_interval", jint(3));
     jset(c, "macro_preferences", jobj());
+    jset(c, "enable_plugins", jbool(1));
+    jset(c, "plugin_sources", jobj());
     jset(c, "web_refresh_interval", jint(3));
     jset(c, "language", jstr("en"));
     return c;
@@ -803,16 +805,20 @@ static void send_to_all(const Json *services, const char *title, const char *mes
     json_free(results);
 }
 
-/* service_ids: NULL = all */
-static void send_notification(const char *message_in, int photo, const char *service_id)
+/* service_id: NULL = all. subtitle: appended to the printer name in the title (or NULL).
+ * attachment: temporary file to send, always removed here (or NULL). photo: grab the webcam. */
+static void deliver(const char *message_in, const char *subtitle, char *attachment, int photo, const char *service_id)
 {
     Json *cfg = cfg_snapshot(), *services, *selected;
     const char *state = runtime_state(cfg);
-    char *message, *snapshot = NULL, title[200];
+    char *message, *snapshot = attachment, title[600];
     size_t k;
 
     if (strcmp(state, "soc") != 0 && strcmp(state, "tunneled") != 0) {
         LOGI("Notification suppressed; service state: %s", state);
+        if (attachment)
+            unlink(attachment);
+        free(attachment);
         json_free(cfg);
         return;
     }
@@ -831,23 +837,32 @@ static void send_notification(const char *message_in, int photo, const char *ser
         LOGW("Notification skipped: no services configured");
         goto done;
     }
-    if (photo)
+    if (photo && !snapshot)
         snapshot = capture_snapshot(cfg);
     snprintf(title, sizeof(title), "%s", cfg_str(cfg, "name", "Creator 5"));
     str_trim(title);
     if (!title[0])
         snprintf(title, sizeof(title), "Creator 5");
+    if (subtitle && *subtitle) {
+        size_t l = strlen(title);
+        snprintf(title + l, sizeof(title) - l, " - %s", subtitle);
+    }
 
     send_to_all(selected, title, message, snapshot, "N");
+done:
     if (snapshot) {
         if (unlink(snapshot) != 0)
             LOGW("Could not remove temporary snapshot: %s", snapshot);
         free(snapshot);
     }
-done:
     json_free(selected);
     json_free(cfg);
     free(message);
+}
+
+static void send_notification(const char *message, int photo, const char *service_id)
+{
+    deliver(message, NULL, NULL, photo, service_id);
 }
 
 static int send_event_notification(const char *event_key, const char *message)
@@ -1472,6 +1487,7 @@ static const char *status_text(int s)
     case 401: return "Unauthorized";
     case 403: return "Forbidden";
     case 404: return "Not Found";
+    case 429: return "Too Many Requests";
     case 500: return "Internal Server Error";
     case 503: return "Service Unavailable";
     }
@@ -1670,7 +1686,7 @@ static int read_request(Req *rq)
             }
         }
         /* body */
-        limit = strcmp(rq->path, "/api/moonraker-event") == 0 ? 3 * 1024 * 1024 : 16384;
+        limit = !strcmp(rq->path, "/api/moonraker-event") || !strcmp(rq->path, "/api/plugin-event") ? 3 * 1024 * 1024 : 16384;
         if (rq->clen > limit) {
             rq->too_big = 1;
         } else if (rq->clen > 0) {
@@ -2355,6 +2371,530 @@ out:
     return rc;
 }
 
+/* ---- plugin events: POST /api/plugin-event (docs/PLUGIN_API.md) ---- */
+
+#define PLUGIN_MAX 50                       /* known plugins */
+#define PLUGIN_RATE 6                       /* notifications per plugin ... */
+#define PLUGIN_RATE_S 60.0                  /* ... in this many seconds */
+#define PLUGIN_QUEUE 8                      /* waiting deliveries, all plugins */
+#define PLUGIN_IMAGE_MAX (2 * 1024 * 1024)
+
+typedef struct {
+    char id[65];
+    double sent[PLUGIN_RATE]; /* monotonic, ring */
+    int pos, n;
+    long count;
+    double last; /* wall clock */
+} PluginStat;
+static PluginStat plugin_stats[PLUGIN_MAX];
+static int plugin_queued;
+static pthread_mutex_t plugin_mu = PTHREAD_MUTEX_INITIALIZER;      /* the two above */
+static pthread_mutex_t plugin_send_mu = PTHREAD_MUTEX_INITIALIZER; /* one Apprise helper at a time for plugins */
+
+typedef struct {
+    char *message, *title, *attachment;
+    int photo;
+} PluginJob;
+
+static void plugin_job_free(PluginJob *job)
+{
+    free(job->message);
+    free(job->title);
+    free(job);
+}
+
+static void *plugin_send_thread(void *arg)
+{
+    PluginJob *job = arg;
+    pthread_mutex_lock(&plugin_send_mu);
+    deliver(job->message, job->title, job->attachment, job->photo, NULL); /* owns the attachment */
+    pthread_mutex_unlock(&plugin_send_mu);
+    pthread_mutex_lock(&plugin_mu);
+    plugin_queued--;
+    pthread_mutex_unlock(&plugin_mu);
+    plugin_job_free(job);
+    return NULL;
+}
+
+/* slot of a plugin, created if missing; NULL when full. Caller holds plugin_mu. */
+static PluginStat *plugin_stat(const char *id, int create)
+{
+    int k;
+    for (k = 0; k < PLUGIN_MAX; k++)
+        if (!strcmp(plugin_stats[k].id, id))
+            return &plugin_stats[k];
+    for (k = 0; create && k < PLUGIN_MAX; k++)
+        if (!plugin_stats[k].id[0]) {
+            memset(&plugin_stats[k], 0, sizeof(plugin_stats[k]));
+            snprintf(plugin_stats[k].id, sizeof(plugin_stats[k].id), "%s", id);
+            return &plugin_stats[k];
+        }
+    return NULL;
+}
+
+/* ---- who may call: whoever Moonraker trusts ([authorization] trusted_clients) ---- */
+
+#define TRUST_TTL 60.0
+static Json *trust_list;      /* strings: IP, network or host name */
+static double trust_at;
+static pthread_mutex_t trust_mu = PTHREAD_MUTEX_INITIALIZER;
+
+/* asks the Moonraker in use (SoC or SBC). New array, or NULL if it does not answer */
+static Json *trust_fetch(void)
+{
+    char err[200] = "";
+    Json *j = moonraker_get("/server/config", err, sizeof(err)), *auth, *tc, *out;
+    size_t k;
+
+    if (!j) {
+        LOGW("Trusted clients not available from Moonraker: %s", err);
+        return NULL;
+    }
+    out = jarr();
+    auth = jget(jget(jget(j, "result"), "config"), "authorization");
+    tc = auth ? jget(auth, "trusted_clients") : NULL;
+    if (auth && jbool_get(auth, "force_logins", 0)) {
+        tc = NULL; /* Moonraker itself does not rely on the list */
+    }
+    if (tc && tc->t == J_ARR) {
+        for (k = 0; k < tc->len; k++)
+            if (tc->items[k]->t == J_STR)
+                jpush(out, jstr(tc->items[k]->s));
+    } else if (tc && tc->t == J_STR) {
+        char *copy = xstrdup(tc->s), *save = NULL, *t;
+        for (t = strtok_r(copy, ", \t\r\n", &save); t; t = strtok_r(NULL, ", \t\r\n", &save))
+            jpush(out, jstr(t));
+        free(copy);
+    }
+    json_free(j);
+    return out;
+}
+
+/* ip (host order) against "a.b.c.d", "a.b.c.d/nn" or a host name */
+static int trust_match(const char *entry, uint32_t ip)
+{
+    char host[256], *slash, *end, res[64];
+    struct in_addr a;
+    long bits = 32;
+    int v6;
+    uint32_t mask;
+
+    snprintf(host, sizeof(host), "%s", entry);
+    str_trim(host);
+    slash = strchr(host, '/');
+    if (slash) {
+        *slash = '\0';
+        bits = strtol(slash + 1, &end, 10);
+        if (end == slash + 1 || *end || bits < 0 || bits > 32)
+            return 0;
+    }
+    if (inet_pton(AF_INET, host, &a) != 1) {
+        if (slash || !host[0] || strchr(host, ':') || resolve_host_ip(host, res, sizeof(res), &v6) != 0 || v6 ||
+            inet_pton(AF_INET, res, &a) != 1)
+            return 0;
+    }
+    mask = bits ? 0xFFFFFFFFu << (32 - bits) : 0;
+    return (ntohl(a.s_addr) & mask) == (ip & mask);
+}
+
+/* the printer itself and the SBC always; then Moonraker's list (cached) */
+static int plugin_trusted(const Req *rq)
+{
+    char ip[64];
+    int v6, ok = 0;
+    size_t k;
+    struct in_addr a;
+    double now;
+
+    if ((rq->peer_ip >> 24) == 127)
+        return 1;
+    if (remote_host_ip(ip, sizeof(ip), &v6) == 0 && !v6 && inet_pton(AF_INET, ip, &a) == 1 &&
+        ntohl(a.s_addr) == rq->peer_ip)
+        return 1;
+    pthread_mutex_lock(&trust_mu);
+    now = mono_s();
+    if (!trust_at || now - trust_at > TRUST_TTL) {
+        json_free(trust_list);
+        trust_list = trust_fetch();
+        trust_at = now;
+    }
+    for (k = 0; trust_list && k < trust_list->len && !ok; k++)
+        ok = trust_match(trust_list->items[k]->s, rq->peer_ip);
+    pthread_mutex_unlock(&trust_mu);
+    return ok;
+}
+
+/* remembers a plugin the first time it calls. 1 enabled, 0 disabled, -1 list full */
+static int plugin_register(const char *id)
+{
+    Json *all, *e;
+    int rc = 1;
+
+    pthread_mutex_lock(&config_mu);
+    all = jget(config, "plugin_sources");
+    if (!all || all->t != J_OBJ) {
+        jset(config, "plugin_sources", jobj());
+        all = jget(config, "plugin_sources");
+    }
+    e = jget(all, id);
+    if (e) {
+        rc = jbool_get(e, "enabled", 1) && cfg_bool(config, "enable_plugins", 1);
+    } else if (all->len >= PLUGIN_MAX) {
+        rc = -1;
+    } else {
+        e = jobj();
+        jset(e, "enabled", jbool(1));
+        jset(all, id, e);
+        save_config_data_only();
+        rc = cfg_bool(config, "enable_plugins", 1);
+        LOGI("New plugin registered: %s", id);
+    }
+    pthread_mutex_unlock(&config_mu);
+    return rc;
+}
+
+/* JPEG/PNG bytes -> private temporary file. malloc'd path or NULL */
+static char *plugin_image_store(const unsigned char *p, size_t n, char *err, size_t errsz)
+{
+    char path[160], hex[40];
+    const char *ext;
+    size_t off = 0;
+    int fd;
+
+    if (n > PLUGIN_IMAGE_MAX) {
+        snprintf(err, errsz, "Image larger than 2 MB");
+        return NULL;
+    }
+    if (n > 3 && p[0] == 0xFF && p[1] == 0xD8 && p[2] == 0xFF)
+        ext = "jpg";
+    else if (n > 8 && !memcmp(p, "\x89PNG\r\n\x1a\n", 8))
+        ext = "png";
+    else {
+        snprintf(err, errsz, "Image is not JPEG or PNG");
+        return NULL;
+    }
+    rand_hex(hex, 16);
+    snprintf(path, sizeof(path), "/tmp/opencreator-notifier-plugin-%s.%s", hex, ext);
+    fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    while (fd >= 0 && off < n) {
+        ssize_t w = write(fd, p + off, n - off);
+        if (w < 0 && errno == EINTR)
+            continue;
+        if (w <= 0)
+            break;
+        off += (size_t)w;
+    }
+    if (fd < 0 || off < n) {
+        snprintf(err, errsz, "Could not store image: %s", strerror(errno));
+        if (fd >= 0) {
+            close(fd);
+            unlink(path);
+        }
+        return NULL;
+    }
+    close(fd);
+    return xstrdup(path);
+}
+
+/* copies the image now, so the plugin may delete its file right after the call */
+static char *plugin_image_file(const char *path, char *err, size_t errsz)
+{
+    static const char *const dirs[] = {"/usr/data/opencreator", "/tmp", NULL};
+    char *rp = realpath(path, NULL), *data, *out = NULL;
+    struct stat st;
+    size_t n, k;
+    int ok = 0;
+
+    for (k = 0; rp && dirs[k] && !ok; k++) {
+        char *d = realpath(dirs[k], NULL);
+        size_t l = d ? strlen(d) : 0;
+        ok = l && !strncmp(rp, d, l) && rp[l] == '/';
+        free(d);
+    }
+    if (!rp) {
+        snprintf(err, errsz, "Image not found");
+    } else if (!ok) {
+        snprintf(err, errsz, "Image must be in /usr/data/opencreator or /tmp");
+    } else if (stat(rp, &st) != 0 || !S_ISREG(st.st_mode)) {
+        snprintf(err, errsz, "Image is not a regular file");
+    } else if (st.st_size > PLUGIN_IMAGE_MAX) {
+        snprintf(err, errsz, "Image larger than 2 MB");
+    } else if (!(data = read_file(rp, &n, PLUGIN_IMAGE_MAX))) {
+        snprintf(err, errsz, "Image not readable");
+    } else {
+        out = plugin_image_store((unsigned char *)data, n, err, errsz);
+        free(data);
+    }
+    free(rp);
+    return out;
+}
+
+static char *plugin_image_b64(const char *in, char *err, size_t errsz)
+{
+    size_t n = strlen(in), o = 0, k, len = 0;
+    char *clean = malloc(n + 1), *out = NULL;
+    unsigned char *raw = malloc(n / 4 * 3 + 4);
+
+    if (clean && raw) {
+        for (k = 0; k < n; k++)
+            if (!isspace((unsigned char)in[k]))
+                clean[o++] = in[k];
+        clean[o] = '\0';
+        if (o < 4 || b64_decode(clean, raw, n / 4 * 3 + 4, &len) != 0)
+            snprintf(err, errsz, "Invalid base64 image");
+        else
+            out = plugin_image_store(raw, len, err, errsz);
+    } else {
+        snprintf(err, errsz, "Out of memory");
+    }
+    free(clean);
+    free(raw);
+    return out;
+}
+
+/* passes the macro as it is to the Moonraker in use */
+static void *plugin_macro_thread(void *arg)
+{
+    char *name = arg, base[300], url[400], *body;
+    Json *b;
+    HttpResp r;
+    size_t n;
+
+    b = jobj();
+    jset(b, "script", jstr(name));
+    body = json_dump(b, -1, 0, &n);
+    json_free(b);
+    moonraker_url(base, sizeof(base));
+    snprintf(url, sizeof(url), "%s/printer/gcode/script", base);
+    LOGI("Plugin macro: %s", name);
+    if (http_request("POST", url, "Content-Type: application/json\r\n", body, n, 120, 64 * 1024, &r) != 0)
+        LOGW("Plugin macro %s: %s", name, r.err);
+    else if (r.status != 200)
+        LOGW("Plugin macro %s: HTTP Error %d", name, r.status);
+    http_resp_free(&r);
+    free(body);
+    free(name);
+    return NULL;
+}
+
+static void plugin_macro(const char *name)
+{
+    pthread_t t;
+    pthread_attr_t at;
+    char *arg = xstrdup(name);
+    pthread_attr_init(&at);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&at, 160 * 1024);
+    if (pthread_create(&t, &at, plugin_macro_thread, arg) != 0) {
+        LOGE("Plugin macro %s: %s", name, strerror(errno));
+        free(arg);
+    }
+    pthread_attr_destroy(&at);
+}
+
+static void plugin_reply(Req *rq, int accepted, const char *reason, int image, const char *image_err)
+{
+    Json *j = jobj();
+    jset(j, "ok", jbool(1));
+    jset(j, "accepted", jbool(accepted));
+    if (reason)
+        jset(j, "reason", jstr(reason));
+    if (accepted)
+        jset(j, "image", jbool(image));
+    if (image_err && *image_err)
+        jset(j, "image_error", jstr(image_err));
+    send_json(rq, 200, j);
+}
+
+/* caller has checked plugin_trusted() */
+static void handle_plugin_event(Req *rq, const Json *v)
+{
+    const char *source, *message, *title, *image, *b64, *macro, *off = NULL;
+    char img_err[160] = "", *p;
+    PluginJob *job;
+    PluginStat *ps;
+    pthread_t t;
+    pthread_attr_t at;
+    int rc, limited = 0;
+    double now = mono_s();
+
+    if (v->t != J_OBJ) {
+        send_err(rq, 400, "Invalid plugin event");
+        return;
+    }
+    source = jstr_or(v, "source", "");
+    message = jstr_or(v, "message", "");
+    title = jstr_or(v, "title", "");
+    image = jstr_or(v, "image", "");
+    b64 = jstr_or(v, "image_base64", "");
+    macro = jstr_or(v, "macro", "");
+    if (!valid_id(source)) {
+        send_err(rq, 400, "Invalid source: use the plugin id (letters, digits, _ and -, max 64)");
+        return;
+    }
+    if (!message[strspn(message, " \t\r\n")]) {
+        send_err(rq, 400, "Message is required");
+        return;
+    }
+    rc = plugin_register(source);
+    if (rc < 0) {
+        send_err(rq, 400, "Too many plugins registered");
+        return;
+    }
+    if (rc == 0) {
+        plugin_reply(rq, 0, "disabled", 0, NULL);
+        return;
+    }
+    {
+        Json *cfg = cfg_snapshot(), *all = jget(cfg, "services");
+        const char *state = runtime_state(cfg);
+        size_t k;
+        int any = 0, up = !strcmp(state, "soc") || !strcmp(state, "tunneled");
+        for (k = 0; all && all->t == J_ARR && k < all->len; k++)
+            if (all->items[k]->t == J_OBJ && jbool_get(all->items[k], "enabled", 1))
+                any = 1;
+        json_free(cfg);
+        if (!up || !any)
+            off = up ? "no_services" : "service_off";
+    }
+    pthread_mutex_lock(&plugin_mu);
+    ps = plugin_stat(source, 1);
+    if (!ps || (!off && plugin_queued >= PLUGIN_QUEUE) ||
+        (ps->n == PLUGIN_RATE && now - ps->sent[ps->pos] < PLUGIN_RATE_S)) {
+        limited = 1;
+    } else {
+        ps->sent[ps->pos] = now;
+        ps->pos = (ps->pos + 1) % PLUGIN_RATE;
+        if (ps->n < PLUGIN_RATE)
+            ps->n++;
+        if (!off) {
+            ps->count++;
+            ps->last = wall_s();
+            plugin_queued++;
+        }
+    }
+    pthread_mutex_unlock(&plugin_mu);
+    if (limited) {
+        LOGW("Plugin notification dropped (rate limit): %s", source);
+        send_err(rq, 429, "Too many notifications, retry later");
+        return;
+    }
+
+    /* the macro first, and also when nobody receives the message */
+    if (*macro)
+        plugin_macro(macro);
+    if (off) {
+        plugin_reply(rq, 0, off, 0, NULL);
+        return;
+    }
+
+    job = calloc(1, sizeof(*job));
+    job->message = xstrdup(message);
+    str_trim(job->message);
+    trunc_chars(job->message, 1000);
+    job->title = xstrdup(title[strspn(title, " \t\r\n")] ? title : source);
+    str_trim(job->title);
+    trunc_chars(job->title, 80);
+    for (p = job->title; *p; p++)
+        if (*p == '\r' || *p == '\n')
+            *p = ' ';
+    /* a bad image never blocks the message */
+    if (*b64)
+        job->attachment = plugin_image_b64(b64, img_err, sizeof(img_err));
+    else if (!strcmp(image, "camera") || (!*image && jbool_get(v, "photo", 0)))
+        job->photo = 1;
+    else if (*image && (rq->peer_ip >> 24) != 127)
+        snprintf(img_err, sizeof(img_err), "Image paths are local only: use image_base64");
+    else if (*image)
+        job->attachment = plugin_image_file(image, img_err, sizeof(img_err));
+    if (img_err[0])
+        LOGW("Plugin %s: %s", source, img_err);
+
+    rc = job->attachment || job->photo;
+    pthread_attr_init(&at);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&at, 192 * 1024);
+    if (pthread_create(&t, &at, plugin_send_thread, job) != 0) {
+        pthread_mutex_lock(&plugin_mu);
+        plugin_queued--;
+        pthread_mutex_unlock(&plugin_mu);
+        if (job->attachment)
+            unlink(job->attachment);
+        free(job->attachment);
+        plugin_job_free(job);
+        send_err(rq, 503, "Notification could not be queued");
+    } else {
+        LOGI("Plugin notification queued: %s", source);
+        plugin_reply(rq, 1, NULL, rc, img_err);
+    }
+    pthread_attr_destroy(&at);
+}
+
+/* [{id, enabled, count, last}] for the web page (count/last since the service started) */
+static Json *plugin_list(void)
+{
+    Json *cfg = cfg_snapshot(), *all = jget(cfg, "plugin_sources"), *out = jarr();
+    size_t k;
+
+    for (k = 0; all && all->t == J_OBJ && k < all->len; k++) {
+        Json *o = jobj();
+        PluginStat *ps;
+        jset(o, "id", jstr(all->keys[k]));
+        jset(o, "enabled", jbool(jbool_get(all->items[k], "enabled", 1)));
+        pthread_mutex_lock(&plugin_mu);
+        ps = plugin_stat(all->keys[k], 0);
+        jset(o, "count", jint(ps ? ps->count : 0));
+        jset(o, "last", jint(ps ? (long long)ps->last : 0));
+        pthread_mutex_unlock(&plugin_mu);
+        jpush(out, o);
+    }
+    json_free(cfg);
+    return out;
+}
+
+/* on: 1/0 = enable/disable, -1 = forget. 0 ok, -1 unknown plugin */
+static int plugin_set(const char *id, int on)
+{
+    Json *all, *e;
+    int rc = -1;
+
+    pthread_mutex_lock(&config_mu);
+    all = jget(config, "plugin_sources");
+    e = all && all->t == J_OBJ ? jget(all, id) : NULL;
+    if (e) {
+        if (on < 0) {
+            jdel(all, id);
+        } else {
+            e = jobj();
+            jset(e, "enabled", jbool(on));
+            jset(all, id, e);
+        }
+        save_config_data_only();
+        rc = 0;
+    }
+    pthread_mutex_unlock(&config_mu);
+    if (rc == 0 && on < 0) {
+        PluginStat *ps;
+        pthread_mutex_lock(&plugin_mu);
+        ps = plugin_stat(id, 0);
+        if (ps)
+            memset(ps, 0, sizeof(*ps));
+        pthread_mutex_unlock(&plugin_mu);
+    }
+    return rc;
+}
+
+static void send_plugins(Req *rq)
+{
+    Json *j = jobj();
+    jset(j, "ok", jbool(1));
+    pthread_mutex_lock(&config_mu);
+    jset(j, "enabled", jbool(cfg_bool(config, "enable_plugins", 1)));
+    pthread_mutex_unlock(&config_mu);
+    jset(j, "plugins", plugin_list());
+    send_json(rq, 200, j);
+}
+
 /* ---- request dispatch ---- */
 
 static const char *template_for_event(const char *key)
@@ -2522,6 +3062,10 @@ static void handle_get(Req *rq)
         send_json(rq, 200, j);
         return;
     }
+    if (!strcmp(r, "/api/plugins")) {
+        send_plugins(rq);
+        return;
+    }
     if (!strcmp(r, "/api/config")) {
         handle_get_config(rq);
         return;
@@ -2683,6 +3227,26 @@ static void handle_post(Req *rq)
         }
         goto done;
     }
+    if (!strcmp(r, "/api/plugin-event")) {
+        if (!plugin_trusted(rq)) {
+            LOGW("Plugin notification refused, client not trusted by Moonraker: %s", rq->peer);
+            send_err(rq, 403, "Client not in Moonraker trusted_clients");
+            return;
+        }
+        if (rq->too_big || rq->clen <= 0 || !rq->body) {
+            send_err(rq, 400, "Invalid plugin event size");
+            return;
+        }
+        values = json_parse(rq->body, rq->blen, err, sizeof(err));
+        if (!values) {
+            send_err(rq, 400, err);
+            return;
+        }
+        free(rq->body); /* an image may be inside: keep one copy only */
+        rq->body = NULL;
+        handle_plugin_event(rq, values);
+        goto done;
+    }
     if (!strcmp(r, "/api/moonraker-event")) {
         int acc;
         if (!authenticate_relay(rq)) {
@@ -2836,6 +3400,23 @@ static void handle_post(Req *rq)
             send_fail(rq, err);
             goto done;
         }
+    }
+    if (!strcmp(r, "/api/plugins")) {
+        Json *id, *on;
+        values = read_json_body(rq, err, sizeof(err));
+        id = values && values->t == J_OBJ ? jget(values, "id") : NULL;
+        on = values && values->t == J_OBJ ? jget(values, "enabled") : NULL;
+        if (!id && on) { /* the master switch */
+            pthread_mutex_lock(&config_mu);
+            jset(config, "enable_plugins", jbool(jtruthy(on)));
+            save_config_data_only();
+            pthread_mutex_unlock(&config_mu);
+            send_plugins(rq);
+        } else if (!id || id->t != J_STR || !on || plugin_set(id->s, jtruthy(on)) != 0)
+            send_fail(rq, "Unknown plugin");
+        else
+            send_plugins(rq);
+        goto done;
     }
     if (!strcmp(r, "/api/macros/preferences")) {
         char name[200], key[200];
@@ -3077,6 +3658,13 @@ static void handle_delete(Req *rq)
     }
     if (!require_auth(rq, NULL, 0))
         return;
+    if (starts_with(rq->path, "/api/plugins/")) {
+        if (plugin_set(rq->path + 13, -1) != 0)
+            send_err(rq, 404, "Unknown plugin");
+        else
+            send_plugins(rq);
+        return;
+    }
     if (!starts_with(rq->path, prefix)) {
         send_error_page(rq, 404);
         return;

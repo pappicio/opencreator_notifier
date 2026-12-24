@@ -113,6 +113,14 @@ The plugin checks macro names to avoid conflicts with existing macros and duplic
 
 ---
 
+## Plugin Notifications
+
+Other plugins can send their own notifications (text and optional image) with one HTTP call, no token:
+clients trusted by Moonraker are accepted. Each plugin can be switched off in the web page.
+See [docs/PLUGIN_API.md](docs/PLUGIN_API.md) and the ready-made functions in `examples/`.
+
+---
+
 ## Screenshot Notifications
 
 Macro notifications can optionally include a printer screenshot.
