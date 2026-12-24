@@ -115,9 +115,67 @@ The plugin checks macro names to avoid conflicts with existing macros and duplic
 
 ## Plugin Notifications
 
-Other plugins can send their own notifications (text and optional image) with one HTTP call, no token:
-clients trusted by Moonraker are accepted. Each plugin can be switched off in the web page.
-See [docs/PLUGIN_API.md](docs/PLUGIN_API.md) and the ready-made functions in `examples/`.
+Any other plugin can send its own notifications through OpenCreator Notifier: a text, an optional
+photo and an optional macro. One HTTP call, no token, nothing to configure. The call is the same
+on the Creator and on the SBC, in SoC and in Tunneled mode.
+
+### Send one
+
+```sh
+curl -m 12 -H 'Content-Type: application/json' \
+  -d '{"source": "my-plugin", "title": "Filament", "message": "Spool almost empty", "photo": true, "macro": "PAUSE"}' \
+  http://127.0.0.1:8888/api/plugin-event
+```
+
+| Field | Required | |
+|---|---|---|
+| `source` | yes | id of your plugin: letters, digits, `_`, `-`, max 64 |
+| `message` | yes | the text, max 1000 characters (`\n` for a new line) |
+| `title` | no | max 80 characters, default: `source` |
+| `photo` | no | `true` attaches a camera snapshot |
+| `image` | no | your own JPEG/PNG instead of the camera: a path on the Creator, max 2 MB |
+| `image_base64` | no | the same, as base64: works from the SBC too |
+| `macro` | no | Klipper macro to run, sent before the message |
+
+The answer is `{"ok": true, "accepted": true, ...}` when the notification is queued. With
+`"accepted": false`, `reason` says why: `disabled` (switched off by the user), `no_services`
+or `service_off`.
+
+### Add it to your plugin
+
+1. Copy the function for your language from `examples/`: `oc_notify.sh`, `oc_notify.py` or `oc_notify.c`.
+2. Call it when something happens, always with your plugin id as `source`:
+
+   ```sh
+   sh oc_notify.sh my-plugin "Spool almost empty" true PAUSE
+   ```
+
+   ```python
+   oc_notify("my-plugin", "Spool almost empty", photo=True, macro="PAUSE")
+   ```
+
+   ```c
+   oc_notify("my-plugin", "Spool almost empty", 1, "PAUSE");
+   ```
+
+3. Do not make the notifier a requirement: if it is missing or switched off the functions just
+   return, and your plugin goes on.
+4. Notify when something changes, not in a loop: more than 6 notifications a minute are refused (429).
+
+### In the web page
+
+A plugin appears under Plugin Notifications by itself at its first notification, enabled. Each one
+has its own box, where it can be switched off or removed, with its last notification: time, title,
+text, photo and macro.
+
+- **Photo**: `yes`, `no`, or `requested, but not sent` (for example when the camera does not answer).
+- **Macro**: `sent to Klipper` means that Moonraker accepted it. If the macro does not exist, Klipper
+  only says so in its console.
+
+The last notification is kept in memory only: it is empty again after a restart of the notifier.
+
+Whoever Moonraker trusts (`trusted_clients`) can send notifications and run macros this way. All the
+details are in [docs/PLUGIN_API.md](docs/PLUGIN_API.md).
 
 ---
 

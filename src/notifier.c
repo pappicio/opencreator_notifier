@@ -807,11 +807,13 @@ static void send_to_all(const Json *services, const char *title, const char *mes
 
 /* service_id: NULL = all. subtitle: appended to the printer name in the title (or NULL).
  * attachment: temporary file to send, always removed here (or NULL). photo: grab the webcam. */
-static void deliver(const char *message_in, const char *subtitle, char *attachment, int photo, const char *service_id)
+/* 1 if a picture went with the message */
+static int deliver(const char *message_in, const char *subtitle, char *attachment, int photo, const char *service_id)
 {
     Json *cfg = cfg_snapshot(), *services, *selected;
     const char *state = runtime_state(cfg);
     char *message, *snapshot = attachment, title[600];
+    int pictured = 0;
     size_t k;
 
     if (strcmp(state, "soc") != 0 && strcmp(state, "tunneled") != 0) {
@@ -820,7 +822,7 @@ static void deliver(const char *message_in, const char *subtitle, char *attachme
             unlink(attachment);
         free(attachment);
         json_free(cfg);
-        return;
+        return 0;
     }
     {
         SB m;
@@ -848,6 +850,7 @@ static void deliver(const char *message_in, const char *subtitle, char *attachme
         snprintf(title + l, sizeof(title) - l, " - %s", subtitle);
     }
 
+    pictured = snapshot != NULL;
     send_to_all(selected, title, message, snapshot, "N");
 done:
     if (snapshot) {
@@ -858,6 +861,7 @@ done:
     json_free(selected);
     json_free(cfg);
     free(message);
+    return pictured;
 }
 
 static void send_notification(const char *message, int photo, const char *service_id)
@@ -2385,16 +2389,61 @@ typedef struct {
     int pos, n;
     long count;
     double last; /* wall clock */
+    /* the last notification, for the web page */
+    unsigned seq;
+    char *title, *message, *macro, *macro_err, *photo_err;
+    const char *photo, *macro_state; /* literals; NULL = none */
 } PluginStat;
 static PluginStat plugin_stats[PLUGIN_MAX];
 static int plugin_queued;
-static pthread_mutex_t plugin_mu = PTHREAD_MUTEX_INITIALIZER;      /* the two above */
+static unsigned plugin_seq;
+static pthread_mutex_t plugin_mu = PTHREAD_MUTEX_INITIALIZER;      /* the three above */
 static pthread_mutex_t plugin_send_mu = PTHREAD_MUTEX_INITIALIZER; /* one Apprise helper at a time for plugins */
 
 typedef struct {
     char *message, *title, *attachment;
     int photo;
+    unsigned seq;
 } PluginJob;
+
+typedef struct {
+    char *name;
+    unsigned seq; /* 0 = not shown */
+} PluginMacro;
+
+/* Results come later, from the threads: they are noted only while that notification is
+ * still the last one of its plugin. */
+static void plugin_note(unsigned seq, const char *photo, const char *macro_state, const char *macro_err)
+{
+    int k;
+    pthread_mutex_lock(&plugin_mu);
+    for (k = 0; seq && k < PLUGIN_MAX; k++) {
+        PluginStat *ps = &plugin_stats[k];
+        if (ps->seq != seq)
+            continue;
+        if (photo)
+            ps->photo = photo;
+        if (macro_state) {
+            ps->macro_state = macro_state;
+            free(ps->macro_err);
+            ps->macro_err = macro_err ? xstrdup(macro_err) : NULL;
+        }
+    }
+    pthread_mutex_unlock(&plugin_mu);
+}
+
+/* caller holds plugin_mu */
+static void plugin_forget_last(PluginStat *ps)
+{
+    free(ps->title);
+    free(ps->message);
+    free(ps->macro);
+    free(ps->macro_err);
+    free(ps->photo_err);
+    ps->title = ps->message = ps->macro = ps->macro_err = ps->photo_err = NULL;
+    ps->photo = ps->macro_state = NULL;
+    ps->seq = 0;
+}
 
 static void plugin_job_free(PluginJob *job)
 {
@@ -2406,9 +2455,12 @@ static void plugin_job_free(PluginJob *job)
 static void *plugin_send_thread(void *arg)
 {
     PluginJob *job = arg;
+    int asked = job->attachment || job->photo, pictured;
     pthread_mutex_lock(&plugin_send_mu);
-    deliver(job->message, job->title, job->attachment, job->photo, NULL); /* owns the attachment */
+    pictured = deliver(job->message, job->title, job->attachment, job->photo, NULL); /* owns the attachment */
     pthread_mutex_unlock(&plugin_send_mu);
+    if (asked)
+        plugin_note(job->seq, pictured ? "sent" : "failed", NULL, NULL);
     pthread_mutex_lock(&plugin_mu);
     plugin_queued--;
     pthread_mutex_unlock(&plugin_mu);
@@ -2655,7 +2707,8 @@ static char *plugin_image_b64(const char *in, char *err, size_t errsz)
 /* passes the macro as it is to the Moonraker in use */
 static void *plugin_macro_thread(void *arg)
 {
-    char *name = arg, base[300], url[400], *body;
+    PluginMacro *pm = arg;
+    char *name = pm->name, base[300], url[400], *body, http[40];
     Json *b;
     HttpResp r;
     size_t n;
@@ -2667,26 +2720,39 @@ static void *plugin_macro_thread(void *arg)
     moonraker_url(base, sizeof(base));
     snprintf(url, sizeof(url), "%s/printer/gcode/script", base);
     LOGI("Plugin macro: %s", name);
-    if (http_request("POST", url, "Content-Type: application/json\r\n", body, n, 120, 64 * 1024, &r) != 0)
+    if (http_request("POST", url, "Content-Type: application/json\r\n", body, n, 120, 64 * 1024, &r) != 0) {
         LOGW("Plugin macro %s: %s", name, r.err);
-    else if (r.status != 200)
+        plugin_note(pm->seq, NULL, "failed", r.err);
+    } else if (r.status != 200) {
         LOGW("Plugin macro %s: HTTP Error %d", name, r.status);
+        snprintf(http, sizeof(http), "HTTP Error %d", r.status);
+        plugin_note(pm->seq, NULL, "failed", http);
+    } else {
+        plugin_note(pm->seq, NULL, "accepted", NULL);
+    }
     http_resp_free(&r);
     free(body);
     free(name);
+    free(pm);
     return NULL;
 }
 
-static void plugin_macro(const char *name)
+static void plugin_macro(const char *name, unsigned seq)
 {
     pthread_t t;
     pthread_attr_t at;
-    char *arg = xstrdup(name);
+    PluginMacro *arg = calloc(1, sizeof(*arg));
+    if (!arg)
+        return;
+    arg->name = xstrdup(name);
+    arg->seq = seq;
     pthread_attr_init(&at);
     pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
     pthread_attr_setstacksize(&at, 160 * 1024);
     if (pthread_create(&t, &at, plugin_macro_thread, arg) != 0) {
         LOGE("Plugin macro %s: %s", name, strerror(errno));
+        plugin_note(seq, NULL, "failed", "Could not be started");
+        free(arg->name);
         free(arg);
     }
     pthread_attr_destroy(&at);
@@ -2716,6 +2782,7 @@ static void handle_plugin_event(Req *rq, const Json *v)
     pthread_t t;
     pthread_attr_t at;
     int rc, limited = 0;
+    unsigned seq = 0;
     double now = mono_s();
 
     if (v->t != J_OBJ) {
@@ -2771,6 +2838,16 @@ static void handle_plugin_event(Req *rq, const Json *v)
             ps->count++;
             ps->last = wall_s();
             plugin_queued++;
+            if (!++plugin_seq)
+                plugin_seq = 1;
+            plugin_forget_last(ps);
+            seq = ps->seq = plugin_seq;
+            if (*macro) {
+                ps->macro = xstrdup(macro);
+                str_trim(ps->macro);
+                trunc_chars(ps->macro, 200);
+                ps->macro_state = "running";
+            }
         }
     }
     pthread_mutex_unlock(&plugin_mu);
@@ -2782,7 +2859,7 @@ static void handle_plugin_event(Req *rq, const Json *v)
 
     /* the macro first, and also when nobody receives the message */
     if (*macro)
-        plugin_macro(macro);
+        plugin_macro(macro, seq);
     if (off) {
         plugin_reply(rq, 0, off, 0, NULL);
         return;
@@ -2811,6 +2888,16 @@ static void handle_plugin_event(Req *rq, const Json *v)
         LOGW("Plugin %s: %s", source, img_err);
 
     rc = job->attachment || job->photo;
+    job->seq = seq;
+    pthread_mutex_lock(&plugin_mu);
+    ps = plugin_stat(source, 0);
+    if (ps && ps->seq == seq) {
+        ps->title = xstrdup(job->title);
+        ps->message = xstrdup(job->message);
+        ps->photo = rc ? "sending" : img_err[0] ? "failed" : NULL;
+        ps->photo_err = img_err[0] ? xstrdup(img_err) : NULL;
+    }
+    pthread_mutex_unlock(&plugin_mu);
     pthread_attr_init(&at);
     pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
     pthread_attr_setstacksize(&at, 192 * 1024);
@@ -2818,6 +2905,8 @@ static void handle_plugin_event(Req *rq, const Json *v)
         pthread_mutex_lock(&plugin_mu);
         plugin_queued--;
         pthread_mutex_unlock(&plugin_mu);
+        if (rc)
+            plugin_note(seq, "failed", NULL, NULL);
         if (job->attachment)
             unlink(job->attachment);
         free(job->attachment);
@@ -2845,6 +2934,19 @@ static Json *plugin_list(void)
         ps = plugin_stat(all->keys[k], 0);
         jset(o, "count", jint(ps ? ps->count : 0));
         jset(o, "last", jint(ps ? (long long)ps->last : 0));
+        if (ps && ps->message) {
+            jset(o, "title", jstr(ps->title));
+            jset(o, "message", jstr(ps->message));
+            jset(o, "photo", jstr(ps->photo ? ps->photo : "none"));
+            if (ps->photo_err)
+                jset(o, "photo_error", jstr(ps->photo_err));
+            if (ps->macro) {
+                jset(o, "macro", jstr(ps->macro));
+                jset(o, "macro_state", jstr(ps->macro_state));
+                if (ps->macro_err)
+                    jset(o, "macro_error", jstr(ps->macro_err));
+            }
+        }
         pthread_mutex_unlock(&plugin_mu);
         jpush(out, o);
     }
@@ -2877,8 +2979,10 @@ static int plugin_set(const char *id, int on)
         PluginStat *ps;
         pthread_mutex_lock(&plugin_mu);
         ps = plugin_stat(id, 0);
-        if (ps)
+        if (ps) {
+            plugin_forget_last(ps);
             memset(ps, 0, sizeof(*ps));
+        }
         pthread_mutex_unlock(&plugin_mu);
     }
     return rc;

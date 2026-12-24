@@ -54,6 +54,7 @@ button.secondary{background:#465363}
 .service-actions{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
 .service-actions button{margin:3px 0}
 .service-card .muted{margin-top:5px}
+.plugin-text{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0;padding:8px 10px;border-left:3px solid #465363}
 .service-card button:disabled{opacity:.45;cursor:not-allowed}
 .provider-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
 .provider-card{background:#151b22;border:1px solid #465363;border-radius:8px;padding:15px}
@@ -635,7 +636,41 @@ async function loadPlugins() {
   }
 }
 
+// What the last notification carried: text, photo, macro.
+function pluginLast(plugin) {
+  const text = document.createElement('p');
+  text.className = 'plugin-text';
+  const title = document.createElement('strong');
+  title.textContent = plugin.title;
+  text.append(title, document.createTextNode('\n' + plugin.message));
+
+  const photo = {
+    none: tr('plugin_none', 'no'),
+    sending: tr('plugin_sending', 'sending...'),
+    sent: tr('plugin_yes', 'yes'),
+    failed: tr('plugin_photo_failed', 'requested, but not sent')
+  }[plugin.photo] + (plugin.photo_error ? ' (' + plugin.photo_error + ')' : '');
+  const macro = !plugin.macro ? tr('plugin_none_f', 'none') : plugin.macro + ' - ' + {
+    running: tr('plugin_macro_running', 'running...'),
+    accepted: tr('plugin_macro_accepted', 'sent to Klipper'),
+    failed: tr('plugin_macro_failed', 'failed')
+  }[plugin.macro_state] + (plugin.macro_error ? ' (' + plugin.macro_error + ')' : '');
+  const line = value => {
+    const p = document.createElement('p');
+    p.className = 'muted';
+    p.textContent = value;
+    return p;
+  };
+  return [text, line(tr('plugin_photo', 'Photo:') + ' ' + photo),
+    line(tr('plugin_macro', 'Macro:') + ' ' + macro)];
+}
+
+let pluginTimer = null;
+
 function renderPlugins() {
+  clearTimeout(pluginTimer);
+  if (notifierPlugins.some(plugin => plugin.photo === 'sending' || plugin.macro_state === 'running'))
+    pluginTimer = setTimeout(loadPlugins, 3000);
   const target = document.getElementById('plugin_list');
   target.innerHTML = '';
   if (!notifierPlugins.length) {
@@ -681,6 +716,7 @@ function renderPlugins() {
     info.textContent = tr('plugin_last', 'Last notification:') + ' ' +
       (plugin.last ? new Date(plugin.last * 1000).toLocaleString(currentLanguage) : '-');
     card.append(head, info);
+    if (plugin.message) card.append(...pluginLast(plugin));
     target.appendChild(card);
   });
 }
