@@ -188,6 +188,9 @@ def strip_oc_notifier(lines_list):
         if re.match(r"^(?:" + "|".join(DROP_KEYS) + r")\s*[:=]", s):
             continue
         if in_oc:
+            if line[:1] in ("#", ";"):      # not ours: it belongs to what follows (e.g. "# BEGIN oc-wled")
+                out.append(line)
+                continue
             if s == "" or re.match(r"^remote_mode\s*[:=]\s*True\b", s, re.IGNORECASE):
                 continue
             if re.match(r"^\[[^\]]+\]\s*(?:[#;].*)?$", s):

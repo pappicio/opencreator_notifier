@@ -25,6 +25,8 @@ API_CONFIG = "/usr/data/opencreator/api-server.json"
 SECRETS = Path("/usr/data/opencreator/opencreator_notifier_data/moonraker.secrets")
 DEFAULT_HOST = "opencreatorsbc.local"
 DONE = SECRETS.parent / "sbc_done"
+APPLY = 1       # raise it when sbc_apply.sh leaves something different on the SBC: the next update asks for SSH again
+MODULE_085 = "a496d8d02a8b0c5d62d05f42b97a6f718d33a058fdf443f2da5f058bcbaffa8a"     # 0.8.5, the only one with another DONE format
 
 
 def sbc_host():
@@ -75,14 +77,24 @@ def payload_text():
             % (module, relay_token(), apply_script))
 
 
+def module_sha():
+    return hashlib.sha256((ROOT / "klippy" / "oc_notifier.py").read_bytes()).hexdigest()
+
+
 def fingerprint(ip):
-    return hashlib.sha256((ip + "\n" + payload_text()).encode("utf-8")).hexdigest()
+    return "%d %s %s" % (APPLY, ip, module_sha())
+
+
+def is_done(ip):
+    text = DONE.read_text(encoding="utf-8").strip()
+    return text == fingerprint(ip) or (re.fullmatch("[0-9a-f]{64}", text) is not None and APPLY == 1
+                                       and module_sha() == MODULE_085)
 
 
 def current(ip):
-    """Same module, script and token as the last time, and the SBC's config still has them (read from its Moonraker)."""
+    """Same module and token as the last time, and the SBC's config still has them (read from its Moonraker)."""
     try:
-        if DONE.read_text(encoding="utf-8").strip() != fingerprint(ip):
+        if not is_done(ip):
             return False
         base = "http://%s:7125/server/files/config/" % ("[%s]" % ip if ":" in ip else ip)
         with urllib.request.urlopen(base + "oc_notifier/relay.json", timeout=5) as r:
