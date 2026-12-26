@@ -52,10 +52,12 @@ Moonraker monitor, macro handling and config. Python + Apprise are started **onl
 notification is being sent** (`app/oc_sender.py`) and exit right after; provider
 definitions/validation use `app/oc_providers.py` the same way.
 
-Build (static, with Zig):
+Build (on the Ubuntu VM with the Creator 5 toolchain), it writes `scripts/oc-notifier`:
 
-    pip install ziglang==0.17.1
-    sh build.sh
+    make CROSS_COMPILE=/path/to/mips-xburst2-linux-gnu-
+
+If the toolchain has no static `libcrypt.a`, use `make STATIC=0 ...`. `sh build.sh` does it with Zig instead
+(`pip install ziglang==0.17.1`): it works, but the service then uses more memory.
 
 Limits: webcam snapshot URLs must be `http://` (no TLS in the native core).
 
