@@ -12,7 +12,6 @@ if [ ! -f "$BIN" ]; then
     exit 1
 fi
 # scp/zip may strip the exec bit
-[ -x "$BIN" ] || chmod +x "$BIN" 2>/dev/null || true
 
 if [ ! -x "$PYTHON" ]; then
     echo "[OpenCreator Notifier] Warning: Python environment missing: $PYTHON (notifications cannot be sent)." >&2

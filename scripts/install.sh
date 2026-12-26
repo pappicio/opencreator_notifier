@@ -42,7 +42,6 @@ if [ ! -f "$PLUGIN_DIR/scripts/oc-notifier" ]; then
     echo "Build it first: make CROSS_COMPILE=<toolchain>/mips-xburst2-linux-gnu-" >&2
     exit 1
 fi
-chmod +x "$PLUGIN_DIR/scripts/oc-notifier" 2>/dev/null || true
 
 CURRENT_STEP="Checking system requirements"
 echo "[1/8] Checking system requirements..."
