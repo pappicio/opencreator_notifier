@@ -1,11 +1,23 @@
 #!/bin/sh
 set -eu
 
+PLUGIN_DIR="${OC_PLUGIN_DIR:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}"
+# oc-plugin shows the output only at the end: what must be seen now goes to the terminal
+now() { if ( : < /dev/tty > /dev/tty ) 2>/dev/null; then printf '%s\n' "$*" > /dev/tty; fi; }
+
+# the question first, then everything that takes time. Updates ask nothing
+if [ "${1:-}" != --update ]; then
+    A="$(mktemp)"
+    OC_PLUGIN_DIR="$PLUGIN_DIR" sh "$PLUGIN_DIR/scripts/apprise_setup.sh" --ask "$A" || { rm -f "$A"; exit 1; }
+    OC_APPRISE="$(sed -n 1p "$A")"; OC_APPRISE_ASKED="$(sed -n 2p "$A")"; rm -f "$A"
+    export OC_APPRISE OC_APPRISE_ASKED
+fi
+
+now "Checking the other machine (mDNS, API Server, Mode Monitor)..."
 OC_PEER_OUT="$(mktemp 2>/dev/null || echo "/tmp/oc-peer.$$")"; export OC_PEER_OUT    # its answers, for the SBC step below
 # Other side (SoC / SBC), mDNS, API Server and Mode Monitor: asks, and installs only what is missing. Never fatal.
 sh "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/scripts/oc-peer.sh" any "${1:-}" || true
 
-PLUGIN_DIR="${OC_PLUGIN_DIR:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}"
 . "$PLUGIN_DIR/scripts/env.sh"      # where things are, on the Creator or on the SBC
 
 # opencreator-mdns provides opencreatorsoc.local / opencreatorsbc.local.
@@ -109,6 +121,7 @@ echo "[SUCCESS] Apprise ready."
 echo ""
 
 CURRENT_STEP="Completing installation"
+now "Completing the installation..."
 echo "[5/6] Completing installation..."
 
 NAVI="$CONFIG_DIR/.theme/navi.json" NAVI_HOST="$MY_NAME" "$BASE_PYTHON" -I "$PLUGIN_DIR/scripts/oc_navi.py" add "OC Notifier" 8888 "/" "M12,8A4,4 0 1,0 12,16A4,4 0 1,0 12,8M12,2A10,10 0 1,0 12,22A10,10 0 0,0 12,2Z" 91 ||

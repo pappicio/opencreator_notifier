@@ -3,6 +3,7 @@
 #   sh scripts/apprise_setup.sh            asks
 #   sh scripts/apprise_setup.sh local      installs Apprise here
 #   sh scripts/apprise_setup.sh ADDRESS    uses that server (192.168.1.50 = http://192.168.1.50:8000)
+#   sh scripts/apprise_setup.sh --ask FILE only asks and writes the answer there (install.sh: before everything else)
 #   sh scripts/apprise_setup.sh --update   asks nothing, keeps what was chosen
 set -eu
 PLUGIN_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -23,8 +24,12 @@ ask() {
 
 CURRENT="$(choice get "$CONFIG")"      # "local", an address, or empty: never chosen
 WANT="${1:-${OC_APPRISE:-}}"
-if [ "$WANT" = --update ]; then WANT="${CURRENT:-local}"; fi
-ASKED=0
+ASKED="${OC_APPRISE_ASKED:-0}"
+ONLY_ASK=""
+case "$WANT" in
+    --update) WANT="${CURRENT:-local}" ;;
+    --ask) ONLY_ASK="${2:?}"; WANT="${OC_APPRISE:-}" ;;
+esac
 if [ -z "$WANT" ]; then
     if [ "$TTY" = 1 ]; then
         ASKED=1
@@ -47,6 +52,11 @@ if [ -z "$WANT" ]; then
     else
         WANT="${CURRENT:-local}"
     fi
+fi
+if [ -n "$ONLY_ASK" ]; then
+    [ "$WANT" = local ] || choice normalize "$WANT" > /dev/null || { say "ERROR: address not valid: $WANT (example: 192.168.1.50)"; exit 1; }
+    printf '%s\n%s\n' "$WANT" "$ASKED" > "$ONLY_ASK"
+    exit 0
 fi
 
 if [ "$WANT" != local ]; then
@@ -101,11 +111,11 @@ else
         echo "It was left untouched. Inspect it before retrying." >&2
         exit 1
     else
-        echo "Creating environment: $VENV"
+        say "Creating the Python environment..."
         "$BASE_PYTHON" -m venv "$VENV"
     fi
     "$VENV/bin/python" -m ensurepip --upgrade
-    echo "Installing Apprise $APPRISE_VERSION..."
+    say "Downloading and installing Apprise $APPRISE_VERSION: a minute or more..."
     # PyYAML has no ready package for MIPS: pip would build it here, with Cython, and can run out of
     # memory. wheels/ has it in pure Python. Nothing is ever compiled here.
     "$VENV/bin/python" -m pip install --only-binary :all: --find-links "$PLUGIN_DIR/wheels" "apprise==$APPRISE_VERSION" || {
@@ -116,4 +126,4 @@ else
 fi
 "$VENV/bin/python" -c "import apprise, requests; assert apprise.__version__ == '$APPRISE_VERSION'"
 if [ -n "$CURRENT" ] || [ "$ASKED" = 1 ] || [ "${1:-}" = local ]; then choice set "$CONFIG" local; fi
-echo "Apprise $APPRISE_VERSION: on this machine."
+say "[OK] Apprise $APPRISE_VERSION: on this machine."
