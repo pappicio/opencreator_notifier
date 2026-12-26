@@ -1,6 +1,10 @@
 #!/bin/sh
 set -eu
 
+OC_PEER_OUT="$(mktemp 2>/dev/null || echo "/tmp/oc-peer.$$")"; export OC_PEER_OUT    # its answers, for the SBC step below
+# Other side (SoC / SBC), mDNS, API Server and Mode Monitor: asks, and installs only what is missing. Never fatal.
+sh "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/scripts/oc-peer.sh" soc "${1:-}" || true
+
 # opencreator-mdns provides opencreatorsoc.local / opencreatorsbc.local.
 # New install: required. Update of an installed plugin: only a warning.
 PLUGINS_DIR="$(dirname -- "${OC_PLUGIN_DIR:-/usr/data/opencreator/plugins/this}")"
@@ -172,6 +176,7 @@ CURRENT_STEP="SBC tunneled integration"
 echo "[8/8] SBC tunneled integration..."
 OC_PLUGIN_DIR="$PLUGIN_DIR" sh "$PLUGIN_DIR/scripts/install_sbc.sh" ||
     echo "WARNING: SBC not configured (SoC install is complete)."
+rm -f "$OC_PEER_OUT"
 echo ""
 echo "Web page: http://opencreatorsoc.local:8888/"
 echo "Plugin: $PLUGIN_DIR"

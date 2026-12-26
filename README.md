@@ -239,7 +239,7 @@ The installation process:
 
 Nothing extra to run. If an SBC (Raspberry, Radxa, Orange Pi...) answers on Moonraker (`remote_host` in `api-server.json`, default `opencreatorsbc.local`), `install.sh` / `oc-plugin install|update` on the Creator 5 also configures it over SSH:
 
-- asks SBC SSH user (default `pi`), port (default `22`) and password, every time;
+- asks SBC SSH user (default `pi`), port (default `22`) and password, every time (user and port only once, if they were just given for the check of the other plugins);
 - installs the Klipper module in `~/klipper/klippy/plugins`, the relay token and the `[oc_notifier]` include (backups in `~/printer_data/config/backup/`);
 - restarts Klipper, unless a print is in progress (then restart it manually afterwards).
 
@@ -447,3 +447,29 @@ Changes to the plugin should be tested on a compatible OpenCreator / Creator 5 i
 ## License
 
 See the repository's license file for licensing information.
+
+## What it installs or checks
+
+The OpenCreator plugins work together, so installing or updating any of them checks that these are present on both
+machines, and installs the missing ones:
+
+| Machine | Plugin | What it is for |
+|---|---|---|
+| Creator 5 (SoC) | [opencreator-mdns](https://github.com/pappicio/opencreator-mdns) | the name `opencreatorsoc.local` |
+| Creator 5 (SoC) | [api-server](https://github.com/pappicio/api-server) | dashboard of the Creator, SoC / tunneled switch, sync with the SBC |
+| SBC | [oc-plugin manager for SBC](https://github.com/pappicio/oc-plugin-manager-for-SBC-) | `oc-plugin` on the SBC: installs and starts its plugins |
+| SBC | [oc-tunneled-mode-monitor](https://github.com/pappicio/oc-tunneled-mode-monitor) | dashboard of the SBC, SoC / tunneled switch, sync with the Creator |
+| SBC | [oc-tunneled-mdns](https://github.com/pappicio/oc-tunneled-mdns) | the name `opencreatorsbc.local` |
+
+For itself, this plugin also installs or checks:
+
+- Apprise in its own Python environment on the Creator, and the Mainsail menu entry
+- on the SBC, over SSH at every install and update: the Klipper module `oc_notifier` with its settings
+
+- **At install** it asks if an SBC is connected. If yes, it asks IP address (suggested when `opencreatorsbc.local` answers), user `[pi]`,
+  SSH port `[22]` and password. Without an SBC, only the Creator side is installed.
+- What is already there is never touched. The password goes to `ssh` only and is not stored.
+- **An update** asks for the other machine only if something is missing there, or for its own part described above.
+- If the other machine is off or the password is wrong, this plugin is installed all the same.
+- During a print nothing of this is installed. To run the check later, from the plugin folder: `sh scripts/oc-peer.sh`
+- **Uninstalling** removes only this plugin, never the ones in the table.
