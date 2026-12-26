@@ -1,25 +1,24 @@
-# Sourced by the other scripts: where things are on this machine (Creator 5 or SBC). Sets, does not run anything.
+#!/bin/sh
+# Sourced by the other scripts: where things are on the Creator 5.
+# shellcheck disable=SC2034
 PLUGIN_DIR="${OC_PLUGIN_DIR:-$PLUGIN_DIR}"
-if [ -d /usr/data/opencreator ]; then
-    ON_SBC=0
-    BASE_PYTHON=/usr/data/python-hf/bin/python3
-    VENV=/usr/data/opencreator/sunrise-venv
-    DATA_DIR=/usr/data/opencreator/opencreator_notifier_data
-    CONFIG_DIR=/usr/data/opencreator/klipper/config
-    NATIVE="$PLUGIN_DIR/scripts/oc-notifier"
-    MY_NAME=opencreatorsoc.local
-else
-    ON_SBC=1
-    BASE_PYTHON="$(command -v python3 || echo /usr/bin/python3)"
-    VENV="$HOME/opencreator_notifier_venv"
-    DATA_DIR="$HOME/printer_data/opencreator_notifier_data"
-    CONFIG_DIR="${OC_CONFIG_DIR:-$HOME/printer_data/config}"
-    MY_NAME=opencreatorsbc.local
-    case "$(uname -m)" in
-        aarch64|arm64) NATIVE="$PLUGIN_DIR/scripts/oc-notifier-aarch64" ;;
-        armv6l|armv7l|armv8l) NATIVE="$PLUGIN_DIR/scripts/oc-notifier-arm" ;;
-        x86_64) NATIVE="$PLUGIN_DIR/scripts/oc-notifier-x86_64" ;;
-        *) NATIVE="$PLUGIN_DIR/scripts/oc-notifier-$(uname -m)" ;;
-    esac
+SBC_PLUGIN=https://github.com/pappicio/oc-tunneled-notifier
+if [ ! -d /usr/data/opencreator ]; then
+    T=/dev/stdout; if ( : > /dev/tty ) 2>/dev/null; then T=/dev/tty; fi
+    cat > "$T" <<EOF
+ERROR: this plugin is for the printer. The SBC has its own (the settings are kept):
+  oc-plugin remove opencreator_notifier --keep-data
+  oc-plugin install $SBC_PLUGIN
+EOF
+    exit 1
 fi
+BASE_PYTHON=/usr/data/python-hf/bin/python3
+VENV=/usr/data/opencreator/sunrise-venv
+DATA_DIR=/usr/data/opencreator/opencreator_notifier_data
+CONFIG_DIR=/usr/data/opencreator/klipper/config
+NATIVE="$PLUGIN_DIR/scripts/oc-notifier"
+MY_NAME=opencreatorsoc.local
 APPRISE_VERSION="2.3.0"
+# 256 MB printers: Apprise does not fit here, only an external server
+MEM="$(awk '/^MemTotal/{print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 999)"
+if [ "${MEM:-999}" -lt 300 ]; then SMALL=1; else SMALL=0; fi

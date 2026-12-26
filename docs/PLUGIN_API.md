@@ -14,7 +14,7 @@ Any plugin can send a notification to the services configured in OpenCreator Not
 
 That is all a plugin needs. The call is **the same on the Creator and on the SBC**, in SoC and in
 tunneled mode: on the SBC the notifier's Klipper module listens on the same local address and
-forwards to the Creator (or the notifier itself, when it is installed on the SBC). No token, no Moonraker address.
+forwards to the Creator (or [oc-tunneled-notifier](https://github.com/pappicio/oc-tunneled-notifier), if it is there). No token, no Moonraker address.
 
 ## Optional fields
 
