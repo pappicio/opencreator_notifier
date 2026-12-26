@@ -12,6 +12,7 @@ import sys
 from datetime import datetime
 from urllib.parse import urlparse
 
+MINE = ("opencreatorsoc.local", "opencreatorsbc.local")
 HOST = os.environ.get("NAVI_HOST", "opencreatorsoc.local")
 NAVI = os.environ.get("NAVI", "/usr/data/opencreator/klipper/config/.theme/navi.json")
 
@@ -81,7 +82,8 @@ def main():
         url, host, item_port = parts(item)
         if item_port == port and host:
             present = True
-            if is_ipv4(host):          # hand-written address: use the name
+            # an IP, or the notifier when it was on the other machine: this one's name
+            if is_ipv4(host) or (host in MINE and host != HOST):
                 item["href"] = url._replace(netloc="%s:%d" % (HOST, port)).geturl()
                 changed = True
         elif item.get("title") == title:

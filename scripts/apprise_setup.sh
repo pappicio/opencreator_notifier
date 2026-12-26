@@ -33,17 +33,22 @@ esac
 if [ -z "$WANT" ]; then
     if [ "$TTY" = 1 ]; then
         ASKED=1
-        MEM="$(awk '/^MemTotal/{print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 999)"
-        DEF=1; NOTE=""
-        if [ "$ON_SBC" = 0 ] && [ "${MEM:-999}" -lt 300 ]; then DEF=2; NOTE="   (better with 256 MB of memory, like here)"; fi
-        case "$CURRENT" in local) DEF=1 ;; http*) DEF=2 ;; esac
+        case "$CURRENT" in http*) DEF=2 ;; *) DEF=1 ;; esac
         say ""
         say "===== Apprise (it delivers the notifications) ====="
-        say "  1) on this machine"
-        say "  2) on another machine of your network: SBC, Raspberry, PC, NAS...$NOTE"
-        ask "Choice" "$DEF"
+        if [ "$SMALL" = 1 ]; then
+            say "This printer has 256 MB of memory: Apprise has to run on another machine of your network"
+            say "(SBC, Raspberry, PC, NAS...), nothing is installed here."
+            say "In tunneled mode it is better to install the notifier on the SBC instead (Ctrl+C here), with:"
+            say "  oc-plugin install $SBC_PLUGIN"
+            ANSWER=2
+        else
+            say "  1) on this machine"
+            say "  2) on another machine of your network: SBC, Raspberry, PC, NAS..."
+            ask "Choice" "$DEF"
+        fi
         case "$ANSWER" in
-            2) case "$CURRENT" in http*) D="$CURRENT" ;; *) if [ "$ON_SBC" = 0 ]; then D=opencreatorsbc.local; else D=""; fi ;; esac
+            2) case "$CURRENT" in http*) D="$CURRENT" ;; *) D=opencreatorsbc.local ;; esac
                ask "Address of that machine (IP, or IP:port)" "$D"; WANT="$ANSWER" ;;
             1) WANT=local ;;
             *) say "ERROR: 1 or 2."; exit 1 ;;
@@ -91,6 +96,12 @@ if [ "$WANT" != local ]; then
     exit 0
 fi
 
+if [ "$SMALL" = 1 ] && [ "${1:-}" != --update ]; then
+    say "ERROR: this printer has 256 MB of memory, Apprise is not installed here. Give the address of another machine:"
+    say "  OC_APPRISE=192.168.1.50 oc-plugin install https://github.com/pappicio/opencreator_notifier"
+    exit 1
+fi
+
 # ---- Apprise on this machine -----------------------------------------------------------------------------------
 if [ -L "$VENV" ]; then
     echo "ERROR: Virtual environment path must not be a symlink: $VENV" >&2
@@ -99,11 +110,6 @@ fi
 if "$VENV/bin/python" -c "import apprise; assert apprise.__version__ == '$APPRISE_VERSION'" >/dev/null 2>&1; then
     echo "Apprise $APPRISE_VERSION is already installed."
 else
-    [ "$ON_SBC" = 0 ] || "$BASE_PYTHON" -c "import ensurepip, venv" 2>/dev/null || {
-        say "Installing python3-venv (sudo may ask your password)"
-        if [ "$TTY" = 1 ]; then sudo sh -c "apt-get update && apt-get install -y python3-venv" < /dev/tty > /dev/tty 2>&1
-        else sudo -n sh -c "apt-get update && apt-get install -y python3-venv"; fi
-    }
     if [ -x "$VENV/bin/python" ] && "$VENV/bin/python" -c "import sys" >/dev/null 2>&1; then
         echo "Existing Python environment found: $VENV"
     elif [ -e "$VENV" ]; then

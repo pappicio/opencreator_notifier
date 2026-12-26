@@ -5,6 +5,8 @@ PLUGIN_DIR="${OC_PLUGIN_DIR:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}"
 # oc-plugin shows the output only at the end: what must be seen now goes to the terminal
 now() { if ( : < /dev/tty > /dev/tty ) 2>/dev/null; then printf '%s\n' "$*" > /dev/tty; fi; }
 
+. "$PLUGIN_DIR/scripts/env.sh"      # where things are; stops on the SBC
+
 # the question first, then everything that takes time. Updates ask nothing
 if [ "${1:-}" != --update ]; then
     A="$(mktemp)"
@@ -16,14 +18,12 @@ fi
 now "Checking the other machine (mDNS, API Server, Mode Monitor)..."
 OC_PEER_OUT="$(mktemp 2>/dev/null || echo "/tmp/oc-peer.$$")"; export OC_PEER_OUT    # its answers, for the SBC step below
 # Other side (SoC / SBC), mDNS, API Server and Mode Monitor: asks, and installs only what is missing. Never fatal.
-sh "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/scripts/oc-peer.sh" any "${1:-}" || true
-
-. "$PLUGIN_DIR/scripts/env.sh"      # where things are, on the Creator or on the SBC
+sh "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/scripts/oc-peer.sh" soc "${1:-}" || true
 
 # opencreator-mdns provides opencreatorsoc.local / opencreatorsbc.local.
 # New install: required. Update of an installed plugin: only a warning.
 PLUGINS_DIR="$(dirname -- "${OC_PLUGIN_DIR:-/usr/data/opencreator/plugins/this}")"
-if [ "$ON_SBC" = 0 ] && [ ! -f "$PLUGINS_DIR/opencreator-mdns/opencreator-plugin.json" ]; then
+if [ ! -f "$PLUGINS_DIR/opencreator-mdns/opencreator-plugin.json" ]; then
     if [ "${1:-}" = "--update" ]; then
         echo "WARNING: opencreator-mdns is not installed. Install it with:"
         echo "  oc-plugin install https://github.com/pappicio/opencreator-mdns"
@@ -105,11 +105,7 @@ echo ""
 
 CURRENT_STEP="Removing legacy links and includes"
 echo "[3/6] Removing legacy links and includes..."
-if [ "$ON_SBC" = 1 ]; then
-    "$BASE_PYTHON" -I "$PLUGIN_DIR/app/sbc_local.py" "$CONFIG_DIR" "${OC_KLIPPER_DIR:-$HOME/klipper}"
-else
-    OC_PLUGIN_DIR="$PLUGIN_DIR" "$BASE_PYTHON" "$PLUGIN_DIR/app/cleanup_legacy.py"
-fi
+OC_PLUGIN_DIR="$PLUGIN_DIR" "$BASE_PYTHON" "$PLUGIN_DIR/app/cleanup_legacy.py"
 echo "[SUCCESS] Legacy cleanup completed."
 echo ""
 
@@ -131,12 +127,8 @@ echo ""
 
 CURRENT_STEP="SBC tunneled integration"
 echo "[6/6] SBC tunneled integration..."
-if [ "$ON_SBC" = 1 ]; then
-    echo "Not needed: the plugin runs on the SBC."
-else
-    OC_PLUGIN_DIR="$PLUGIN_DIR" sh "$PLUGIN_DIR/scripts/install_sbc.sh" "${1:-}" ||
-        echo "WARNING: SBC not configured (SoC install is complete)."
-fi
+OC_PLUGIN_DIR="$PLUGIN_DIR" sh "$PLUGIN_DIR/scripts/install_sbc.sh" "${1:-}" ||
+    echo "WARNING: SBC not configured (SoC install is complete)."
 rm -f "$OC_PEER_OUT"
 echo ""
 echo "Web page: http://$MY_NAME:8888/"

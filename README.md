@@ -11,30 +11,23 @@ The plugin integrates with Moonraker and Klipper while keeping its application, 
 
 ## Where it runs
 
-The same plugin installs on the **Creator 5** or on the **SBC** (tunneled mode: Raspberry, Radxa, Orange Pi...), with the
-same command, on the machine you prefer:
+| Where | Plugin |
+|---|---|
+| **Creator 5** (this one, native C) | `oc-plugin install https://github.com/pappicio/opencreator_notifier` |
+| **SBC**, in tunneled mode (Python) | `oc-plugin install https://github.com/pappicio/oc-tunneled-notifier` |
 
-    oc-plugin install https://github.com/pappicio/opencreator_notifier
+In tunneled mode the one for the SBC is better: nothing runs on the printer. With both, this one keeps quiet in tunneled
+mode while the SBC's answers, and works in SoC mode: no double notifications. The settings of the two are separate. If you
+remove the one of the SBC, run `sh scripts/install_sbc.sh` here to get the macros of the SBC back.
 
-On both, the installer asks where **Apprise** (the program that delivers the notifications) runs:
+The installer asks where **Apprise** (the program that delivers the notifications) runs:
 
-1. **on this machine**: installed in its own Python environment, as always;
-2. **on another machine of your network**, by IP address: nothing is installed here, no Python environment. Suggested on
-   the printers with 256 MB of memory.
-
-| | Apprise on the same machine | Apprise on another IP |
-|---|---|---|
-| Plugin on the Creator 5 | yes | yes: SBC, Raspberry, PC, NAS... |
-| Plugin on the SBC | yes | yes |
+1. **on this machine**: installed in its own Python environment, as always. Only on printers with 512 MB of memory;
+2. **on another machine of your network**, by IP address (SBC, Raspberry, PC, NAS...): nothing is installed here, no Python
+   environment. The only choice on printers with 256 MB.
 
 Updates ask nothing and keep the choice. To change it: `sh scripts/apprise_setup.sh` in the plugin folder, then
 `oc-plugin restart opencreator_notifier`; the address alone can also be changed in the web page (**Apprise server**).
-
-**On the SBC** the web page is `http://opencreatorsbc.local:8888/`, and you log in with the user the plugin runs as (for
-example `pi`). Settings are in `~/printer_data/opencreator_notifier_data`. The part that the printer's notifier had put on
-the SBC over SSH is removed (backup in `config/backup`). If the plugin is also on the printer, that one keeps quiet in
-tunneled mode while the SBC's answers, and works in SoC mode: no double notifications. The settings of the two are
-separate. If you remove the plugin from the SBC, run `sh scripts/install_sbc.sh` on the printer to get its macros back.
 
 ### The Apprise server
 
@@ -59,10 +52,12 @@ Moonraker monitor, macro handling and config. Python + Apprise are started **onl
 notification is being sent** (`app/oc_sender.py`) and exit right after; provider
 definitions/validation use `app/oc_providers.py` the same way.
 
-Build, for the Creator 5 and for the SBCs (static, with Zig):
+Build (on the Ubuntu VM with the Creator 5 toolchain), it writes `scripts/oc-notifier`:
 
-    pip install ziglang==0.17.1
-    sh build.sh
+    make CROSS_COMPILE=/path/to/mips-xburst2-linux-gnu-
+
+If the toolchain has no static `libcrypt.a`, use `make STATIC=0 ...`. `sh build.sh` does it with Zig instead
+(`pip install ziglang==0.17.1`): it works, but the service then uses more memory.
 
 Limits: webcam snapshot URLs must be `http://` (no TLS in the native core).
 

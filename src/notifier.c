@@ -51,8 +51,7 @@ static char ROOT[512], DATA[600], LOG_FILE[600], CONFIG_FILE[700], CONFIG_DIR[60
     MODE_MARKER[600], LANG_DIR[600], API_CONFIG[600], SECRETS_FILE[700], GEN_CONF[700], PY_SENDER[300], PY_BASE[300],
     HELPER_SENDER[700], HELPER_PROVIDERS[700], MOONRAKER[300];
 static int WEB_PORT = 8888;
-static int on_sbc;                /* OC_ON_SBC=1 (scripts/start.sh): the plugin runs on the SBC, next to its Klipper */
-static volatile int sbc_notifier; /* printer, tunneled: the SBC runs its own notifier, this one keeps quiet */
+static volatile int sbc_notifier; /* tunneled: the SBC runs its own notifier (oc-tunneled-notifier), this one keeps quiet */
 
 static pthread_mutex_t config_mu = PTHREAD_MUTEX_INITIALIZER;
 static Json *config;
@@ -86,11 +85,10 @@ static int in_list(const char *const *list, const char *s)
     return 0;
 }
 
-/* Klipper is on another machine: this is the printer, in tunneled mode */
 static int tunneled(void)
 {
     struct stat st;
-    return !on_sbc && stat(MODE_MARKER, &st) == 0 && (st.st_mode & 0111);
+    return stat(MODE_MARKER, &st) == 0 && (st.st_mode & 0111);
 }
 
 /* "soc" | "tunneled" | "unknown" | "disabled" | "sbc" (the notifier of the SBC does the work) */
@@ -100,8 +98,6 @@ static const char *runtime_state(const Json *cfg)
     Json *en = jget(cfg, "enable_service");
     if (en && !jtruthy(en))
         return "disabled";
-    if (on_sbc)
-        return "tunneled";
     if (stat(MODE_MARKER, &st) != 0)
         return "unknown";
     if (!(st.st_mode & 0111))
@@ -182,9 +178,7 @@ static Json *default_config(void)
 
     jset(c, "services", jarr());
     jset(c, "name", jstr("Creator 5"));
-    /* the camera is always on the printer */
-    jset(c, "snapshot_url", jstr(on_sbc ? "http://opencreatorsoc.local:8080/?action=snapshot"
-                                        : "http://127.0.0.1:8080/?action=snapshot"));
+    jset(c, "snapshot_url", jstr("http://127.0.0.1:8080/?action=snapshot"));
     jset(c, "apprise_server", jstr(""));
     for (k = EVENT_KEYS; *k; k++)
         jset(es, *k, jbool(strcmp(*k, "printer_started") != 0));
@@ -1513,21 +1507,6 @@ static int passwd_lookup(const char *user, char *pw, size_t pwsz, char *shell, s
     return found;
 }
 
-/* On the SBC the service is not root and cannot read /etc/shadow: PAM's own helper checks the password of the user
- * it runs as (only that one). -1: helper not available */
-static int pam_check(const char *user, const char *pass)
-{
-    static const char *const paths[] = {"/usr/sbin/unix_chkpwd", "/sbin/unix_chkpwd", NULL};
-    const char *const *p;
-
-    for (p = paths; *p; p++)
-        if (access(*p, X_OK) == 0) {
-            char *argv[] = {(char *)*p, (char *)user, (char *)"nullok", NULL};
-            return run_child(argv, pass, strlen(pass) + 1, NULL, NULL, NULL, 0, 15) == 0;
-        }
-    return -1;
-}
-
 static int verify_credentials(const char *user, const char *pass)
 {
     char pwfield[512], shell[256], hash[512] = "";
@@ -1562,8 +1541,6 @@ static int verify_credentials(const char *user, const char *pass)
             break;
         }
         free(text);
-    } else if (on_sbc) {
-        return pam_check(user, pass) == 1;
     }
     if (!hash[0])
         snprintf(hash, sizeof(hash), "%s", pwfield);
@@ -2844,14 +2821,12 @@ static char *plugin_image_store(const unsigned char *p, size_t n, char *err, siz
 /* copies the image now, so the plugin may delete its file right after the call */
 static char *plugin_image_file(const char *path, char *err, size_t errsz)
 {
-    char home[700];
-    const char *const dirs[] = {on_sbc ? home : "/usr/data/opencreator", "/tmp", NULL};
+    static const char *const dirs[] = {"/usr/data/opencreator", "/tmp", NULL};
     char *rp = realpath(path, NULL), *data, *out = NULL;
     struct stat st;
     size_t n, k;
     int ok = 0;
 
-    snprintf(home, sizeof(home), "%s/..", CONFIG_DIR); /* SBC: ~/printer_data */
     for (k = 0; rp && dirs[k] && !ok; k++) {
         char *d = realpath(dirs[k], NULL);
         size_t l = d ? strlen(d) : 0;
@@ -2861,7 +2836,7 @@ static char *plugin_image_file(const char *path, char *err, size_t errsz)
     if (!rp) {
         snprintf(err, errsz, "Image not found");
     } else if (!ok) {
-        snprintf(err, errsz, "Image must be in %s or /tmp", on_sbc ? "~/printer_data" : "/usr/data/opencreator");
+        snprintf(err, errsz, "Image must be in /usr/data/opencreator or /tmp");
     } else if (stat(rp, &st) != 0 || !S_ISREG(st.st_mode)) {
         snprintf(err, errsz, "Image is not a regular file");
     } else if (st.st_size > PLUGIN_IMAGE_MAX) {
@@ -3232,7 +3207,7 @@ static void handle_get(Req *rq)
     if (!strcmp(r, "/api/host")) { /* no login: only which machine this notifier runs on */
         Json *j = jobj();
         jset(j, "app", jstr("opencreator_notifier"));
-        jset(j, "host", jstr(on_sbc ? "sbc" : "printer"));
+        jset(j, "host", jstr("printer"));
         send_json(rq, 200, j);
         return;
     }
@@ -3358,8 +3333,8 @@ static void handle_get(Req *rq)
         jset(j, "message", jstr(st_message));
         jset(j, "last_event", jstr(st_last_event));
         pthread_mutex_unlock(&state_mu);
-        jset(j, "host", jstr(on_sbc ? "sbc" : "printer"));
-        jset(j, "mode", jstr(on_sbc ? "TUNNELED" : stat(MODE_MARKER, &st) != 0 ? "UNKNOWN" : ((st.st_mode & 0111) ? "TUNNELED" : "SOC")));
+        jset(j, "host", jstr("printer"));
+        jset(j, "mode", jstr(stat(MODE_MARKER, &st) != 0 ? "UNKNOWN" : ((st.st_mode & 0111) ? "TUNNELED" : "SOC")));
         send_json(rq, 200, j);
         return;
     }
@@ -4112,7 +4087,6 @@ int main(void)
         }
         snprintf(ROOT, sizeof(ROOT), "%s", exe_dir);
     }
-    on_sbc = strcmp(envd("OC_ON_SBC", ""), "1") == 0;
     snprintf(DATA, sizeof(DATA), "%s", envd("OC_DATA_DIR", "/usr/data/opencreator/opencreator_notifier_data"));
     snprintf(LOG_FILE, sizeof(LOG_FILE), "%s", envd("OC_LOG_FILE", "/tmp/opencreator-notifier.log"));
     snprintf(CONFIG_DIR, sizeof(CONFIG_DIR), "%s", envd("OC_CONFIG_DIR", "/usr/data/opencreator/klipper/config"));
