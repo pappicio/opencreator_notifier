@@ -22,7 +22,7 @@ Limits: webcam snapshot URLs must be `http://` (no TLS in the native core).
 
 ## Features
 
-- Notifications through Apprise: Discord, Email (SMTP), Google Chat, Gotify, Matrix, Mattermost, Microsoft Teams, ntfy, Pushover, Slack and Telegram.
+- Notifications through Apprise: Bark, Discord, Email (SMTP), Google Chat, Gotify, Home Assistant, Matrix, Mattermost, Microsoft Teams, ntfy, Prowl, Pushover, Pushsafer, Slack and Telegram (15 providers).
 - Printer event notifications.
 - Configurable notification preferences.
 - Monitoring of existing Klipper macros.
