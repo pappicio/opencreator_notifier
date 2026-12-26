@@ -7,6 +7,25 @@ now() { if ( : < /dev/tty > /dev/tty ) 2>/dev/null; then printf '%s\n' "$*" > /d
 
 . "$PLUGIN_DIR/scripts/env.sh"      # where things are; stops on the SBC
 
+# One notifier is enough: with the one of the SBC installed, this one is not. An update only says it.
+one_only() {
+    OTHER="$("$BASE_PYTHON" -I "$PLUGIN_DIR/app/other_notifier.py" oc-tunneled-notifier ${2:+"$2"} 2>/dev/null)" || return 0
+    if [ "$1" = --update ]; then
+        echo "NOTE: the SBC ($OTHER) has its own notifier too. One is enough: remove one of the two."
+        return 0
+    fi
+    T=/dev/stdout; if ( : > /dev/tty ) 2>/dev/null; then T=/dev/tty; fi
+    cat > "$T" <<EOM
+STOP: the notifier is already installed on the SBC ($OTHER), and one is enough. Nothing was installed here.
+That one works in tunneled mode only; this one works in SoC and in tunneled mode. To use this one instead:
+  on the SBC:      oc-plugin remove oc-tunneled-notifier
+  on the printer:  oc-plugin install https://github.com/pappicio/opencreator_notifier
+EOM
+    exit 1
+}
+[ "${1:-}" = --update ] || now "Looking for a notifier on the SBC..."
+one_only "${1:-}"
+
 # the question first, then everything that takes time. Updates ask nothing
 if [ "${1:-}" != --update ]; then
     A="$(mktemp)"
@@ -19,6 +38,8 @@ now "Checking the other machine (mDNS, API Server, Mode Monitor)..."
 OC_PEER_OUT="$(mktemp 2>/dev/null || echo "/tmp/oc-peer.$$")"; export OC_PEER_OUT    # its answers, for the SBC step below
 # Other side (SoC / SBC), mDNS, API Server and Mode Monitor: asks, and installs only what is missing. Never fatal.
 sh "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/scripts/oc-peer.sh" soc "${1:-}" || true
+# again, with the address just given for the SBC
+[ "${1:-}" = --update ] || one_only "" "$(sed -n 's/^HOST=//p' "$OC_PEER_OUT" 2>/dev/null)"
 
 # opencreator-mdns provides opencreatorsoc.local / opencreatorsbc.local.
 # New install: required. Update of an installed plugin: only a warning.
