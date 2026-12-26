@@ -173,7 +173,7 @@ echo ""
 
 CURRENT_STEP="SBC tunneled integration"
 echo "[8/8] SBC tunneled integration..."
-OC_PLUGIN_DIR="$PLUGIN_DIR" sh "$PLUGIN_DIR/scripts/install_sbc.sh" ||
+OC_PLUGIN_DIR="$PLUGIN_DIR" sh "$PLUGIN_DIR/scripts/install_sbc.sh" "${1:-}" ||
     echo "WARNING: SBC not configured (SoC install is complete)."
 rm -f "$OC_PEER_OUT"
 echo ""

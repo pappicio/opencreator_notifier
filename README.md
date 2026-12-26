@@ -242,7 +242,7 @@ The installation process:
 
 Nothing extra to run. If an SBC (Raspberry, Radxa, Orange Pi...) answers on Moonraker (`remote_host` in `api-server.json`, default `opencreatorsbc.local`), `install.sh` / `oc-plugin install|update` on the Creator 5 also configures it over SSH:
 
-- asks SBC SSH user (default `pi`), port (default `22`) and password, every time (user and port only once, if they were just given for the check of the other plugins);
+- asks SBC SSH user (default `pi`), port (default `22`) and password: always at install, at an update only if the SBC does not have the current module, token and settings;
 - installs the Klipper module in `~/klipper/klippy/plugins`, the relay token and the `[oc_notifier]` include (backups in `~/printer_data/config/backup/`);
 - restarts Klipper, unless a print is in progress (then restart it manually afterwards).
 
@@ -467,7 +467,7 @@ machines, and installs the missing ones:
 For itself, this plugin also installs or checks:
 
 - Apprise in its own Python environment on the Creator, and the Mainsail menu entry
-- on the SBC, over SSH at every install and update: the Klipper module `oc_notifier` with its settings
+- on the SBC, over SSH: the Klipper module `oc_notifier` with its settings. At every install; at an update only if missing or old
 
 - **At install** it asks if an SBC is connected. If yes, it asks IP address (suggested when `opencreatorsbc.local` answers), user `[pi]`,
   SSH port `[22]` and password. Without an SBC, only the Creator side is installed.

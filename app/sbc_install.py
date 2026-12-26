@@ -3,9 +3,13 @@
 
   detect   print the SBC address if a Moonraker answers there, else exit 1
   payload  print the script to run on the SBC (module + relay token inline)
+  done     IP: remember that this payload was installed on that SBC
+  current  IP: exit 0 if that SBC still has it, so that no SSH is needed
 """
 import base64
+import hashlib
 import json
+import re
 import os
 import secrets
 import sys
@@ -20,6 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 API_CONFIG = "/usr/data/opencreator/api-server.json"
 SECRETS = Path("/usr/data/opencreator/opencreator_notifier_data/moonraker.secrets")
 DEFAULT_HOST = "opencreatorsbc.local"
+DONE = SECRETS.parent / "sbc_done"
 
 
 def sbc_host():
@@ -63,11 +68,30 @@ def relay_token():
     return data["opencreator_notifier"]["_relay_token"]
 
 
-def payload():
+def payload_text():
     module = base64.b64encode((ROOT / "klippy" / "oc_notifier.py").read_bytes()).decode("ascii")
     apply_script = (ROOT / "app" / "sbc_apply.sh").read_text(encoding="utf-8")
-    sys.stdout.write("OC_MODULE_B64='%s'\nOC_TOKEN='%s'\nexport OC_MODULE_B64 OC_TOKEN\n%s"
-                     % (module, relay_token(), apply_script))
+    return ("OC_MODULE_B64='%s'\nOC_TOKEN='%s'\nexport OC_MODULE_B64 OC_TOKEN\n%s"
+            % (module, relay_token(), apply_script))
+
+
+def fingerprint(ip):
+    return hashlib.sha256((ip + "\n" + payload_text()).encode("utf-8")).hexdigest()
+
+
+def current(ip):
+    """Same module, script and token as the last time, and the SBC's config still has them (read from its Moonraker)."""
+    try:
+        if DONE.read_text(encoding="utf-8").strip() != fingerprint(ip):
+            return False
+        base = "http://%s:7125/server/files/config/" % ("[%s]" % ip if ":" in ip else ip)
+        with urllib.request.urlopen(base + "oc_notifier/relay.json", timeout=5) as r:
+            if json.load(r)["opencreator_notifier"]["_relay_token"] != relay_token():
+                return False
+        with urllib.request.urlopen(base + "my-printer.cfg", timeout=5) as r:
+            return re.search(r"(?m)^\[oc_notifier\]", r.read().decode("utf-8", "replace")) is not None
+    except Exception:
+        return False
 
 
 if __name__ == "__main__":
@@ -78,6 +102,10 @@ if __name__ == "__main__":
             raise SystemExit(1)
         print(ip)
     elif cmd == "payload":
-        payload()
+        sys.stdout.write(payload_text())
+    elif cmd == "done" and len(sys.argv) > 2:
+        DONE.write_text(fingerprint(sys.argv[2]) + "\n", encoding="utf-8")
+    elif cmd == "current" and len(sys.argv) > 2:
+        raise SystemExit(0 if current(sys.argv[2]) else 1)
     else:
-        raise SystemExit("usage: sbc_install.py detect|payload")
+        raise SystemExit("usage: sbc_install.py detect|payload|done IP|current IP")
