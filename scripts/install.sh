@@ -134,7 +134,10 @@ else
 
     echo ""
     echo "Installing Apprise $APPRISE_VERSION..."
-    "$VENV/bin/python" -m pip install "apprise==$APPRISE_VERSION"
+    # PyYAML has no ready package for MIPS: pip would build it here, with Cython, and can run out of
+    # memory. wheels/ has it in pure Python. Nothing is ever compiled on the printer.
+    "$VENV/bin/python" -m pip install --only-binary :all: --find-links "$PLUGIN_DIR/wheels" \
+        "apprise==$APPRISE_VERSION"
 fi
 
 echo "[SUCCESS] Apprise installation completed."

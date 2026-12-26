@@ -12,11 +12,17 @@ Apprise:
   License: BSD 2-Clause License
 
 Apprise is used to provide notification services through
-supported messaging platforms: Discord, Email (SMTP), Google Chat, Gotify, Matrix, Mattermost, Microsoft Teams, ntfy, Pushover, Slack and Telegram.
+supported messaging platforms: Bark, Discord, Email (SMTP), Google Chat, Gotify, Home Assistant, Matrix, Mattermost, Microsoft Teams, ntfy, Prowl, Pushover, Pushsafer, Slack and Telegram.
+
+PyYAML (wheels/):
+  Project: PyYAML 6.0.5
+  Repository: https://github.com/yaml/pyyaml
+  License: MIT License (inside the package)
+  Unmodified Python sources, packaged without the optional LibYAML extension.
 
 OpenCreator Notifier includes:
   - Apprise integration
-  - 11 integrated notification providers
+  - 15 integrated notification providers
   - Standalone web interface
   - English and Italian translations
   - Provider and notification management
