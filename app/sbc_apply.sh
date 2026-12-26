@@ -9,6 +9,12 @@ die() { printf '[SBC] ERROR: %s\n' "$*" >&2; exit 1; }
 [[ -n "${OC_MODULE_B64:-}" && -n "${OC_TOKEN:-}" ]] || die "Missing payload"
 [[ "$OC_TOKEN" =~ ^[A-Za-z0-9_-]{32,}$ ]] || die "Invalid relay token format"
 command -v python3 >/dev/null || die "python3 not found"
+for d in "${HOME}/printer_data/plugins" "${HOME}/opencreator-plugins"; do
+    if [[ -d "$d/opencreator_notifier" ]]; then
+        say "The notifier is installed on this SBC as a plugin: nothing to configure."
+        exit 0
+    fi
+done
 
 CONFIG_DIR="${HOME}/printer_data/config"
 PRINTER_CFG="${CONFIG_DIR}/printer.cfg"

@@ -12,7 +12,7 @@ import sys
 from datetime import datetime
 from urllib.parse import urlparse
 
-HOST = "opencreatorsoc.local"
+HOST = os.environ.get("NAVI_HOST", "opencreatorsoc.local")
 NAVI = os.environ.get("NAVI", "/usr/data/opencreator/klipper/config/.theme/navi.json")
 
 

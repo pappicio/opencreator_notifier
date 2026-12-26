@@ -299,6 +299,11 @@ gcode:
     <input id="snapshot_url" value="http://127.0.0.1:8080/?action=snapshot">
   </div>
 </div>
+<div class="field">
+  <label for="apprise_server" data-i18n="apprise_server">Apprise server · empty = Apprise on this machine</label>
+  <input id="apprise_server" placeholder="http://192.168.1.50:8000" autocomplete="off" spellcheck="false">
+  <p id="appriseMissing" class="muted" data-i18n="apprise_missing" hidden>Apprise is not installed on this machine: an external server is needed.</p>
+</div>
 <label class="check"><input id="enable_service" type="checkbox" checked> <span data-i18n="enable_service">Enable notification service (SOC mode only)</span></label>
 <div>
   <button type="button" onclick="saveConfig()" data-i18n="save">Save Configuration</button>
@@ -422,14 +427,14 @@ async function refreshStatus() {
     const modeBadge = document.getElementById('modeBadge');
     if (modeBadge) {
       const mode = (s.mode || 'UNKNOWN').toUpperCase();
-      modeBadge.textContent = mode;
+      modeBadge.textContent = mode + (s.host === 'sbc' ? ' · SBC' : '');
       modeBadge.className = 'mode-badge ' +
         (mode === 'SOC' ? 'soc' :
          mode === 'TUNNELED' ? 'tunneled' : 'unknown');
 
       const tunneledWarning = document.getElementById('tunneledWarning');
       if (tunneledWarning) {
-        const showWarning = mode === 'TUNNELED';
+        const showWarning = mode === 'TUNNELED' && s.host !== 'sbc';
         tunneledWarning.hidden = !showWarning;
         tunneledWarning.style.display = showWarning ? 'block' : 'none';
       }
@@ -835,9 +840,10 @@ async function loadConfig() {
 
   services = Array.isArray(c.services) ? c.services : [];
 
-  for (const key of ['name','snapshot_url','progress_percent','poll_interval','web_refresh_interval'])
+  for (const key of ['name','apprise_server','snapshot_url','progress_percent','poll_interval','web_refresh_interval'])
     document.getElementById(key).value = c[key] ?? '';
 
+  document.getElementById('appriseMissing').hidden = c.apprise_local !== false;
   document.getElementById('enable_service').checked = !!c.enable_service;
   document.getElementById('progress_screenshot').checked = c.progress_screenshot === true;
 
@@ -864,6 +870,7 @@ async function saveConfig() {
     web_refresh_interval: Math.max(2, Math.min(30,
       Math.floor(Number(document.getElementById('web_refresh_interval').value) || 3))),
     snapshot_url: document.getElementById('snapshot_url').value,
+    apprise_server: document.getElementById('apprise_server').value,
     enable_service: document.getElementById('enable_service').checked,
     events: Object.fromEntries(
       printEventKeys.map(key => [

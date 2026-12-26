@@ -44,6 +44,8 @@
     "poll_interval": "Moonraker Poll Interval (seconds)",
     "web_refresh_interval": "Web UI Refresh Interval (seconds)",
     "webcam_url": "Webcam Snapshot URL",
+    "apprise_server": "Apprise server · empty = Apprise on this machine",
+    "apprise_missing": "Apprise is not installed on this machine: an external server is needed.",
     "silent": "Send messages silently",
     "save": "Save Configuration",
     "test": "Test",

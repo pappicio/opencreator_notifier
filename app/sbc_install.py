@@ -4,6 +4,7 @@
   detect   print the SBC address if a Moonraker answers there, else exit 1
   payload  print the script to run on the SBC (module + relay token inline)
   done     IP: remember that this payload was installed on that SBC
+  own      IP: exit 0 if that SBC runs its own notifier
   current  IP: exit 0 if that SBC still has it, so that no SSH is needed
 """
 import base64
@@ -91,6 +92,15 @@ def is_done(ip):
                                        and module_sha() == MODULE_085)
 
 
+def own(ip):
+    try:
+        with urllib.request.urlopen("http://%s:8888/api/host" % ("[%s]" % ip if ":" in ip else ip), timeout=4) as r:
+            data = json.load(r)
+        return data["app"] == "opencreator_notifier" and data["host"] == "sbc"
+    except Exception:
+        return False
+
+
 def current(ip):
     """Same module and token as the last time, and the SBC's config still has them (read from its Moonraker)."""
     try:
@@ -117,7 +127,9 @@ if __name__ == "__main__":
         sys.stdout.write(payload_text())
     elif cmd == "done" and len(sys.argv) > 2:
         DONE.write_text(fingerprint(sys.argv[2]) + "\n", encoding="utf-8")
+    elif cmd == "own" and len(sys.argv) > 2:
+        raise SystemExit(0 if own(sys.argv[2]) else 1)
     elif cmd == "current" and len(sys.argv) > 2:
         raise SystemExit(0 if current(sys.argv[2]) else 1)
     else:
-        raise SystemExit("usage: sbc_install.py detect|payload|done IP|current IP")
+        raise SystemExit("usage: sbc_install.py detect|payload|done IP|own IP|current IP")

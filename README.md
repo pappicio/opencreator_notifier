@@ -9,6 +9,49 @@ The plugin integrates with Moonraker and Klipper while keeping its application, 
 
 ---
 
+## Where it runs
+
+The same plugin installs on the **Creator 5** or on the **SBC** (tunneled mode: Raspberry, Radxa, Orange Pi...), with the
+same command, on the machine you prefer:
+
+    oc-plugin install https://github.com/pappicio/opencreator_notifier
+
+On both, the installer asks where **Apprise** (the program that delivers the notifications) runs:
+
+1. **on this machine**: installed in its own Python environment, as always;
+2. **on another machine of your network**, by IP address: nothing is installed here, no Python environment. Suggested on
+   the printers with 256 MB of memory.
+
+| | Apprise on the same machine | Apprise on another IP |
+|---|---|---|
+| Plugin on the Creator 5 | yes | yes: SBC, Raspberry, PC, NAS... |
+| Plugin on the SBC | yes | yes |
+
+Updates ask nothing and keep the choice. To change it: `sh scripts/apprise_setup.sh` in the plugin folder, then
+`oc-plugin restart opencreator_notifier`; the address alone can also be changed in the web page (**Apprise server**).
+
+**On the SBC** the web page is `http://opencreatorsbc.local:8888/`, and you log in with the user the plugin runs as (for
+example `pi`). Settings are in `~/printer_data/opencreator_notifier_data`. The part that the printer's notifier had put on
+the SBC over SSH is removed (backup in `config/backup`). If the plugin is also on the printer, that one keeps quiet in
+tunneled mode while the SBC's answers, and works in SoC mode: no double notifications. The settings of the two are
+separate. If you remove the plugin from the SBC, run `sh scripts/install_sbc.sh` on the printer to get its macros back.
+
+### The Apprise server
+
+If the machine you choose has none, the installer offers to install it there over SSH. By hand, on that machine (Linux
+with systemd, as your normal user):
+
+    curl -fsSL https://raw.githubusercontent.com/pappicio/opencreator_notifier/main/server/install.sh | sh
+
+It listens on port 8000 (`OC_PORT` to change it), only for addresses of the local network, and starts Apprise only while a
+notification is sent. Remove it with `sh ~/oc-apprise-server/install.sh remove`. The official
+[Apprise API](https://github.com/caronc/apprise-api) works too, for example in Docker:
+
+    docker run -d --name apprise --restart unless-stopped -p 8000:8000 caronc/apprise
+
+Only `http://` on your own network: the addresses and tokens of your services travel to that machine for every
+notification. Do not open it to the internet.
+
 ## Native core (v0.7)
 
 The resident service is now a native C binary (`scripts/oc-notifier`): web UI, SSH login,
@@ -16,11 +59,11 @@ Moonraker monitor, macro handling and config. Python + Apprise are started **onl
 notification is being sent** (`app/oc_sender.py`) and exit right after; provider
 definitions/validation use `app/oc_providers.py` the same way.
 
-Build (on the Ubuntu VM with the Creator 5 toolchain):
+Build, for the Creator 5 and for the SBCs (static, with Zig):
 
-    make CROSS_COMPILE=/path/to/mips-xburst2-linux-gnu-
+    pip install ziglang==0.17.1
+    sh build.sh
 
-If the toolchain has no static `libcrypt.a`, use `make STATIC=0 ...`.
 Limits: webcam snapshot URLs must be `http://` (no TLS in the native core).
 
 ## Features
@@ -230,9 +273,9 @@ The installation process:
 
 1. Creates plugin-owned data, log, and backup directories.
 2. Removes links, includes and sections left by older versions (with backup).
-3. Creates the plugin's Python virtual environment if it does not already exist.
-4. Installs the required Apprise version and dependencies when needed.
-5. Verifies that Apprise and Requests are available.
+3. Asks where Apprise runs. On this machine: creates the Python virtual environment, installs the required version when
+   needed and verifies it. On another one: only checks that it answers.
+4. Installs what is missing of mDNS, API Server and Mode Monitor on the two machines, asking first.
 
 ---
 

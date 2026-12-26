@@ -90,6 +90,8 @@ class OCNotifier:
         self.printer = config.get_printer()
         self.gcode = self.printer.lookup_object("gcode")
         self.data_dir = "/usr/data/opencreator/opencreator_notifier_data"
+        if not os.path.isdir("/usr/data/opencreator"):      # the plugin itself is installed on the SBC
+            self.data_dir = os.path.expanduser("~/printer_data/opencreator_notifier_data")
         self.preferences_file = os.path.join(self.data_dir, "config.json")
         self.secrets_file = os.path.join(self.data_dir, "moonraker.secrets")
         self.remote_mode = config.getboolean("remote_mode", False)

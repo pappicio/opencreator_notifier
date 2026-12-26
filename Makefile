@@ -1,5 +1,6 @@
 # OpenCreator Notifier - native core for the Creator 5 (Ingenic X2600E, MIPS32r2 LE)
 #
+#   (or: sh build.sh, for the Creator 5 and the SBCs)
 #   make CROSS_COMPILE=/path/to/mips-xburst2-linux-gnu-
 #   make STATIC=0 ...        # dynamic link (if the toolchain has no libcrypt.a)
 #

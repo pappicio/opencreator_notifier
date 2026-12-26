@@ -1,20 +1,19 @@
 #!/bin/sh
-# OpenCreator Notifier - loader. The service itself is the native binary
-# scripts/oc-notifier (Python/Apprise are started on demand only, to send).
+# OpenCreator Notifier - loader, on the Creator 5 and on the SBC. The service itself is a native binary
+# (Python/Apprise are started on demand only, to send, and not at all with an external Apprise server).
 set -eu
 
-PLUGIN_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-BIN="$PLUGIN_DIR/scripts/oc-notifier"
-PYTHON="/usr/data/opencreator/sunrise-venv/bin/python"
+PLUGIN_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
+# shellcheck source=/dev/null
+. "$PLUGIN_DIR/scripts/env.sh"
 
-if [ ! -f "$BIN" ]; then
-    echo "[OpenCreator Notifier] Native binary missing: $BIN (build it with 'make')." >&2
+if [ ! -f "$NATIVE" ]; then
+    echo "[OpenCreator Notifier] Native binary missing: $NATIVE" >&2
     exit 1
 fi
-# scp/zip may strip the exec bit
-
-if [ ! -x "$PYTHON" ]; then
-    echo "[OpenCreator Notifier] Warning: Python environment missing: $PYTHON (notifications cannot be sent)." >&2
+if [ "$ON_SBC" = 1 ]; then
+    export OC_ON_SBC=1 OC_DATA_DIR="$DATA_DIR" OC_CONFIG_DIR="$CONFIG_DIR" OC_API_CONFIG="$DATA_DIR/none" \
+        OC_PY_SENDER="$VENV/bin/python" OC_PY_BASE="$BASE_PYTHON" OC_PLUGIN_ROOT="$PLUGIN_DIR" \
+        OC_AVAHI_RESOLVER="$PLUGIN_DIR/scripts/resolve.sh" OC_MOONRAKER_URL="${OC_MOONRAKER_URL:-http://127.0.0.1:7125}"
 fi
-
-exec "$BIN"
+exec "$NATIVE"

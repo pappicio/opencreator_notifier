@@ -13,6 +13,10 @@ SBC_IP="$(known HOST)"
     echo "No SBC found: SoC-only installation."
     exit 0
 }
+if "$BASE_PYTHON" -I "$H" own "$SBC_IP" 2>/dev/null; then
+    echo "SBC $SBC_IP runs its own notifier: in tunneled mode that one sends the notifications."
+    exit 0
+fi
 if [ "${1:-}" = --update ] && "$BASE_PYTHON" -I "$H" current "$SBC_IP" 2>/dev/null; then
     echo "SBC $SBC_IP: already up to date, no SSH needed."
     exit 0

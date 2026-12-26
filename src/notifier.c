@@ -6,7 +6,7 @@
  * Moonraker monitor, macro scanner/manager, SBC macro sync.
  *
  * Python is only started on demand and exits immediately:
- *   app/oc_sender.py     delivers a notification through Apprise
+ *   app/oc_sender.py     delivers a notification through Apprise (not used with an external Apprise server)
  *   app/oc_providers.py  provider definitions / validation
  */
 #define _GNU_SOURCE
@@ -40,6 +40,7 @@
 #define SESSION_TTL (30 * 60)
 #define COOKIE_NAME "oc_opencreator_notifier"
 #define MAX_SESSIONS 64
+#define PHOTO_MAX (4 * 1024 * 1024)
 
 static const char *EVENT_KEYS[] = {"printer_started", "started", "paused", "resumed", "complete", "error", "cancelled", NULL};
 static const char *RELAY_EVENTS[] = {"started", "paused", "resumed", "complete", "error", "cancelled", NULL};
@@ -50,6 +51,8 @@ static char ROOT[512], DATA[600], LOG_FILE[600], CONFIG_FILE[700], CONFIG_DIR[60
     MODE_MARKER[600], LANG_DIR[600], API_CONFIG[600], SECRETS_FILE[700], GEN_CONF[700], PY_SENDER[300], PY_BASE[300],
     HELPER_SENDER[700], HELPER_PROVIDERS[700], MOONRAKER[300];
 static int WEB_PORT = 8888;
+static int on_sbc;                /* OC_ON_SBC=1 (scripts/start.sh): the plugin runs on the SBC, next to its Klipper */
+static volatile int sbc_notifier; /* printer, tunneled: the SBC runs its own notifier, this one keeps quiet */
 
 static pthread_mutex_t config_mu = PTHREAD_MUTEX_INITIALIZER;
 static Json *config;
@@ -83,22 +86,27 @@ static int in_list(const char *const *list, const char *s)
     return 0;
 }
 
+/* Klipper is on another machine: this is the printer, in tunneled mode */
 static int tunneled(void)
 {
     struct stat st;
-    return stat(MODE_MARKER, &st) == 0 && (st.st_mode & 0111);
+    return !on_sbc && stat(MODE_MARKER, &st) == 0 && (st.st_mode & 0111);
 }
 
-/* "soc" | "tunneled" | "unknown" | "disabled" */
+/* "soc" | "tunneled" | "unknown" | "disabled" | "sbc" (the notifier of the SBC does the work) */
 static const char *runtime_state(const Json *cfg)
 {
     struct stat st;
     Json *en = jget(cfg, "enable_service");
     if (en && !jtruthy(en))
         return "disabled";
+    if (on_sbc)
+        return "tunneled";
     if (stat(MODE_MARKER, &st) != 0)
         return "unknown";
-    return (st.st_mode & 0111) ? "tunneled" : "soc";
+    if (!(st.st_mode & 0111))
+        return "soc";
+    return sbc_notifier ? "sbc" : "tunneled";
 }
 
 static Json *cfg_snapshot(void)
@@ -174,7 +182,10 @@ static Json *default_config(void)
 
     jset(c, "services", jarr());
     jset(c, "name", jstr("Creator 5"));
-    jset(c, "snapshot_url", jstr("http://127.0.0.1:8080/?action=snapshot"));
+    /* the camera is always on the printer */
+    jset(c, "snapshot_url", jstr(on_sbc ? "http://opencreatorsoc.local:8080/?action=snapshot"
+                                        : "http://127.0.0.1:8080/?action=snapshot"));
+    jset(c, "apprise_server", jstr(""));
     for (k = EVENT_KEYS; *k; k++)
         jset(es, *k, jbool(strcmp(*k, "printer_started") != 0));
     jset(c, "event_screenshots", es);
@@ -749,7 +760,104 @@ static char *capture_snapshot(const Json *cfg)
     return xstrdup(path);
 }
 
-/* Deliver through the on-demand Apprise helper. Logs each result. Returns number of results. */
+/* "192.168.1.5" -> "http://192.168.1.5:8000". Empty stays empty (Apprise on this machine). 0 or -1 + err */
+static int normalize_server(const char *in, char *out, size_t outsz, char *err, size_t errsz)
+{
+    char tmp[300], *host, *slash, *port, *p;
+    size_t n;
+
+    snprintf(tmp, sizeof(tmp), "%s", in);
+    str_trim(tmp);
+    out[0] = '\0';
+    if (!tmp[0])
+        return 0;
+    if (strncasecmp(tmp, "https://", 8) == 0) {
+        snprintf(err, errsz, "Apprise server: only http:// addresses, on your own network");
+        return -1;
+    }
+    host = strncasecmp(tmp, "http://", 7) == 0 ? tmp + 7 : tmp;
+    n = strlen(host);
+    while (n && host[n - 1] == '/')
+        host[--n] = '\0';
+    if (n >= 7 && strcmp(host + n - 7, "/notify") == 0)
+        host[n - 7] = '\0';
+    for (p = host; *p; p++)
+        if (!(isalnum((unsigned char)*p) || strchr(".-_:/", *p)))
+            break;
+    slash = strchr(host, '/');
+    if (slash)
+        *slash++ = '\0';
+    port = strchr(host, ':');
+    if (port)
+        *port++ = '\0';
+    if (*p || !host[0] || host[0] == '-' ||
+        (port && (!port[0] || strlen(port) > 5 || strspn(port, "0123456789") != strlen(port) || atoi(port) < 1 ||
+                  atoi(port) > 65535))) {
+        snprintf(err, errsz, "Invalid Apprise server address (example: http://192.168.1.50:8000)");
+        return -1;
+    }
+    snprintf(out, outsz, "http://%s:%s%s%s", host, port ? port : "8000", slash ? "/" : "", slash ? slash : "");
+    return 0;
+}
+
+static void form_field(SB *b, const char *boundary, const char *name, const char *value)
+{
+    sb_addf(b, "--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n", boundary, name);
+    sb_add(b, value);
+    sb_add(b, "\r\n");
+}
+
+/* Apprise on another machine: POST /notify/, one call per service. Works with server/ of this plugin and with
+ * the official caronc/apprise server. No Python here. */
+static void send_to_server(const char *server, const Json *services, const char *title, const char *message,
+                           const char *attachment, const char *log_prefix)
+{
+    char boundary[40], url[400], hdr[200], detail[200];
+    char *image = NULL;
+    size_t k, image_len = 0;
+
+    if (attachment && !(image = read_file(attachment, &image_len, PHOTO_MAX)))
+        LOGW("Attachment not readable: %s", attachment);
+    snprintf(url, sizeof(url), "%s/notify/", server);
+    for (k = 0; k < services->len; k++) {
+        const Json *s = services->items[k];
+        const char *name = jstr_or(s, "name", "");
+        SB body;
+        HttpResp r;
+
+        rand_hex(boundary, 16);
+        sb_init(&body);
+        form_field(&body, boundary, "urls", jstr_or(s, "url", ""));
+        form_field(&body, boundary, "title", title);
+        form_field(&body, boundary, "body", message);
+        if (image) {
+            int png = image_len > 4 && memcmp(image, "\x89PNG", 4) == 0;
+            sb_addf(&body, "--%s\r\nContent-Disposition: form-data; name=\"attach\"; filename=\"snapshot.%s\"\r\n"
+                           "Content-Type: image/%s\r\n\r\n", boundary, png ? "png" : "jpg", png ? "png" : "jpeg");
+            sb_addn(&body, image, image_len);
+            sb_add(&body, "\r\n");
+        }
+        sb_addf(&body, "--%s--\r\n", boundary);
+        snprintf(hdr, sizeof(hdr), "Content-Type: multipart/form-data; boundary=%s\r\nAccept: application/json\r\n",
+                 boundary);
+        if (http_request("POST", url, hdr, body.p, body.n, 120, 64 * 1024, &r) != 0) {
+            LOGW("%sotification failed for %s: Apprise server %s: %s", log_prefix, name, server, r.err);
+        } else if (r.status >= 200 && r.status < 300 && r.status != 204) {
+            LOGI("%sotification sent: %s (Apprise server)", log_prefix, name);
+            http_resp_free(&r);
+        } else {
+            Json *j = json_parse(r.body, r.len, NULL, 0);
+            snprintf(detail, sizeof(detail), "%s", j && j->t == J_OBJ ? jstr_or(j, "error", "") : "");
+            LOGW("%sotification failed for %s: Apprise server %s: HTTP %d %s", log_prefix, name, server, r.status, detail);
+            json_free(j);
+            http_resp_free(&r);
+        }
+        sb_free(&body);
+    }
+    free(image);
+}
+
+/* Deliver through the external Apprise server, or the on-demand Apprise helper. Logs each result. */
 static void send_to_all(const Json *services, const char *title, const char *message, const char *attachment,
                         const char *log_prefix)
 {
@@ -768,6 +876,18 @@ static void send_to_all(const Json *services, const char *title, const char *mes
         json_free(list);
         json_free(job);
         return;
+    }
+    {
+        Json *cfg = cfg_snapshot();
+        char server[300];
+        snprintf(server, sizeof(server), "%s", cfg_str(cfg, "apprise_server", ""));
+        json_free(cfg);
+        if (server[0]) {
+            send_to_server(server, list, title, message, attachment, log_prefix);
+            json_free(list);
+            json_free(job);
+            return;
+        }
     }
     jset(job, "services", list);
     jset(job, "title", jstr(title));
@@ -970,6 +1090,41 @@ static void notify_text_event(const char *event_key, const char *tpl, const char
     set_status(NULL, NULL, NULL, -1, NULL, last_event);
 }
 
+/* Printer in tunneled mode: asks the SBC, once a minute, if it runs its own notifier. Two would send everything twice. */
+static void check_sbc_notifier(void)
+{
+    static double checked;
+    static int missed;
+    char url[340], *port;
+    HttpResp r;
+    int found = 0;
+    double now = mono_s();
+
+    if (!tunneled()) {
+        sbc_notifier = 0;
+        checked = 0;
+        return;
+    }
+    if (checked && now - checked < 60)
+        return;
+    checked = now;
+    if (sbc_url(url, sizeof(url)) == 0 && (port = strrchr(url, ':')) != NULL) {
+        snprintf(port, sizeof(url) - (size_t)(port - url), ":%d/api/host", WEB_PORT);
+        if (http_request("GET", url, NULL, NULL, 0, 3, 4096, &r) == 0) {
+            found = r.status == 200 && strstr(r.body, "\"opencreator_notifier\"") && strstr(r.body, "\"sbc\"");
+            http_resp_free(&r);
+        }
+    }
+    missed = found ? 0 : missed + 1;
+    if (found && !sbc_notifier)
+        LOGI("The SBC runs its own notifier: this one keeps quiet in tunneled mode");
+    if (found || missed >= 2) {      /* one lost answer changes nothing */
+        if (!found && sbc_notifier)
+            LOGI("The notifier of the SBC does not answer any more: notifications are sent from here");
+        sbc_notifier = found;
+    }
+}
+
 static void *monitor_thread(void *arg)
 {
     char *previous_state = NULL, previous_filename[512] = "", err[200];
@@ -987,7 +1142,10 @@ static void *monitor_thread(void *arg)
     for (;;) {
         Json *cfg = cfg_snapshot(), *info, *status;
         int interval = clamp(cfg_int(cfg, "poll_interval", 3), 2, 30);
-        const char *state = runtime_state(cfg);
+        const char *state;
+
+        check_sbc_notifier();
+        state = runtime_state(cfg);
 
         if (strcmp(state, "unknown") == 0) {
             if (!mode_check_failed)
@@ -997,7 +1155,7 @@ static void *monitor_thread(void *arg)
             mode_check_failed = 0;
         }
 
-        if (strcmp(state, "disabled") == 0 || strcmp(state, "unknown") == 0) {
+        if (strcmp(state, "disabled") == 0 || strcmp(state, "unknown") == 0 || strcmp(state, "sbc") == 0) {
             if (!dormant)
                 LOGI("Monitoring suspended; service state: %s", state);
             dormant = 1;
@@ -1007,7 +1165,8 @@ static void *monitor_thread(void *arg)
             last_progress = 0;
             prev_mr_connected = -1;
             have_prev_klippy = 0;
-            set_status(strcmp(state, "disabled") == 0 ? "Disabled" : "Dormant", "unknown", "", 0, "", NULL);
+            set_status(strcmp(state, "disabled") == 0 ? "Disabled" : strcmp(state, "sbc") == 0 ? "On the SBC" : "Dormant",
+                       "unknown", "", 0, "", NULL);
             json_free(cfg);
             sleep((unsigned)interval);
             continue;
@@ -1142,7 +1301,9 @@ static void *monitor_thread(void *arg)
             }
         }
         json_free(cfg);
+#ifdef __GLIBC__
         malloc_trim(0);   /* give the freed Moonraker JSON back to the system */
+#endif
         sleep((unsigned)interval);
     }
     return NULL;
@@ -1352,6 +1513,21 @@ static int passwd_lookup(const char *user, char *pw, size_t pwsz, char *shell, s
     return found;
 }
 
+/* On the SBC the service is not root and cannot read /etc/shadow: PAM's own helper checks the password of the user
+ * it runs as (only that one). -1: helper not available */
+static int pam_check(const char *user, const char *pass)
+{
+    static const char *const paths[] = {"/usr/sbin/unix_chkpwd", "/sbin/unix_chkpwd", NULL};
+    const char *const *p;
+
+    for (p = paths; *p; p++)
+        if (access(*p, X_OK) == 0) {
+            char *argv[] = {(char *)*p, (char *)user, (char *)"nullok", NULL};
+            return run_child(argv, pass, strlen(pass) + 1, NULL, NULL, NULL, 0, 15) == 0;
+        }
+    return -1;
+}
+
 static int verify_credentials(const char *user, const char *pass)
 {
     char pwfield[512], shell[256], hash[512] = "";
@@ -1386,6 +1562,8 @@ static int verify_credentials(const char *user, const char *pass)
             break;
         }
         free(text);
+    } else if (on_sbc) {
+        return pam_check(user, pass) == 1;
     }
     if (!hash[0])
         snprintf(hash, sizeof(hash), "%s", pwfield);
@@ -2176,6 +2354,8 @@ static void handle_get_config(Req *rq)
     jset(res, "services", svcs);
     jset(res, "name", json_dup(jget(cfg, "name")));
     jset(res, "snapshot_url", json_dup(jget(cfg, "snapshot_url")));
+    jset(res, "apprise_server", jstr(cfg_str(cfg, "apprise_server", "")));
+    jset(res, "apprise_local", jbool(access(PY_SENDER, X_OK) == 0));
     jset(res, "enable_service", jbool(cfg_bool(cfg, "enable_service", 1)));
     for (k = 0; EVENT_KEYS[k]; k++)
         jset(es, EVENT_KEYS[k], jbool(jbool_get(shots, EVENT_KEYS[k], 0)));
@@ -2200,9 +2380,20 @@ static int post_config(Req *rq, const Json *values, char *err, size_t errsz)
 {
     Json *cfg = cfg_snapshot(), *services = jget(values, "services"), *clean = jarr(), *jobs = jarr(), *results = NULL;
     Json *seen = jobj();
+    char server[300] = "";
     size_t k;
     int rc = -1, v;
 
+    if (jget(values, "apprise_server")) {
+        char raw[300];
+        py_str(jget(values, "apprise_server"), "", raw, sizeof(raw));
+        if (normalize_server(raw, server, sizeof(server), err, errsz) != 0)
+            goto out;
+        if (!server[0] && cfg_str(cfg, "apprise_server", "")[0] && access(PY_SENDER, X_OK) != 0) {
+            snprintf(err, errsz, "Apprise is not installed on this machine: run scripts/apprise_setup.sh first");
+            goto out;
+        }
+    }
     if (!services)
         services = jget(cfg, "services");
     if (!services || services->t != J_ARR || services->len > 20) {
@@ -2297,6 +2488,8 @@ static int post_config(Req *rq, const Json *values, char *err, size_t errsz)
         py_str(jget(values, "snapshot_url"), cfg_str(config, "snapshot_url", ""), tmp, sizeof(tmp));
         trunc_chars(tmp, 500);
         jset(config, "snapshot_url", jstr(tmp));
+        if (jget(values, "apprise_server"))
+            jset(config, "apprise_server", jstr(server));
         jset(config, "enable_service",
              jbool(jget(values, "enable_service") ? jtruthy(jget(values, "enable_service"))
                                                   : cfg_bool(config, "enable_service", 1)));
@@ -2651,12 +2844,14 @@ static char *plugin_image_store(const unsigned char *p, size_t n, char *err, siz
 /* copies the image now, so the plugin may delete its file right after the call */
 static char *plugin_image_file(const char *path, char *err, size_t errsz)
 {
-    static const char *const dirs[] = {"/usr/data/opencreator", "/tmp", NULL};
+    char home[700];
+    const char *const dirs[] = {on_sbc ? home : "/usr/data/opencreator", "/tmp", NULL};
     char *rp = realpath(path, NULL), *data, *out = NULL;
     struct stat st;
     size_t n, k;
     int ok = 0;
 
+    snprintf(home, sizeof(home), "%s/..", CONFIG_DIR); /* SBC: ~/printer_data */
     for (k = 0; rp && dirs[k] && !ok; k++) {
         char *d = realpath(dirs[k], NULL);
         size_t l = d ? strlen(d) : 0;
@@ -2666,7 +2861,7 @@ static char *plugin_image_file(const char *path, char *err, size_t errsz)
     if (!rp) {
         snprintf(err, errsz, "Image not found");
     } else if (!ok) {
-        snprintf(err, errsz, "Image must be in /usr/data/opencreator or /tmp");
+        snprintf(err, errsz, "Image must be in %s or /tmp", on_sbc ? "~/printer_data" : "/usr/data/opencreator");
     } else if (stat(rp, &st) != 0 || !S_ISREG(st.st_mode)) {
         snprintf(err, errsz, "Image is not a regular file");
     } else if (st.st_size > PLUGIN_IMAGE_MAX) {
@@ -3034,6 +3229,13 @@ static void handle_get(Req *rq)
         }
         return;
     }
+    if (!strcmp(r, "/api/host")) { /* no login: only which machine this notifier runs on */
+        Json *j = jobj();
+        jset(j, "app", jstr("opencreator_notifier"));
+        jset(j, "host", jstr(on_sbc ? "sbc" : "printer"));
+        send_json(rq, 200, j);
+        return;
+    }
     if (strcmp(r, "/") && strcmp(r, "/opencreator-logo.png") && !require_auth(rq, NULL, 0))
         return;
 
@@ -3156,7 +3358,8 @@ static void handle_get(Req *rq)
         jset(j, "message", jstr(st_message));
         jset(j, "last_event", jstr(st_last_event));
         pthread_mutex_unlock(&state_mu);
-        jset(j, "mode", jstr(stat(MODE_MARKER, &st) != 0 ? "UNKNOWN" : ((st.st_mode & 0111) ? "TUNNELED" : "SOC")));
+        jset(j, "host", jstr(on_sbc ? "sbc" : "printer"));
+        jset(j, "mode", jstr(on_sbc ? "TUNNELED" : stat(MODE_MARKER, &st) != 0 ? "UNKNOWN" : ((st.st_mode & 0111) ? "TUNNELED" : "SOC")));
         send_json(rq, 200, j);
         return;
     }
@@ -3909,6 +4112,7 @@ int main(void)
         }
         snprintf(ROOT, sizeof(ROOT), "%s", exe_dir);
     }
+    on_sbc = strcmp(envd("OC_ON_SBC", ""), "1") == 0;
     snprintf(DATA, sizeof(DATA), "%s", envd("OC_DATA_DIR", "/usr/data/opencreator/opencreator_notifier_data"));
     snprintf(LOG_FILE, sizeof(LOG_FILE), "%s", envd("OC_LOG_FILE", "/tmp/opencreator-notifier.log"));
     snprintf(CONFIG_DIR, sizeof(CONFIG_DIR), "%s", envd("OC_CONFIG_DIR", "/usr/data/opencreator/klipper/config"));
@@ -3916,7 +4120,8 @@ int main(void)
              envd("OC_MODE_MARKER", "/usr/data/opencreator/tunneled/tunneled.sh"));
     snprintf(API_CONFIG, sizeof(API_CONFIG), "%s", envd("OC_API_CONFIG", "/usr/data/opencreator/api-server.json"));
     snprintf(PY_SENDER, sizeof(PY_SENDER), "%s", envd("OC_PY_SENDER", "/usr/data/opencreator/sunrise-venv/bin/python"));
-    snprintf(PY_BASE, sizeof(PY_BASE), "%s", envd("OC_PY_BASE", PY_SENDER));
+    snprintf(PY_BASE, sizeof(PY_BASE), "%s", envd("OC_PY_BASE", access(PY_SENDER, X_OK) == 0 ? PY_SENDER
+                                                                       : "/usr/data/python-hf/bin/python3"));
     snprintf(CONFIG_FILE, sizeof(CONFIG_FILE), "%s/config.json", DATA);
     snprintf(MONITOR_STATE_FILE, sizeof(MONITOR_STATE_FILE), "%s/monitor-state.json", DATA);
     snprintf(SECRETS_FILE, sizeof(SECRETS_FILE), "%s/moonraker.secrets", DATA);
@@ -3938,8 +4143,10 @@ int main(void)
     signal(SIGINT, on_term);
 
     /* one heap for all threads: connection/send threads would each keep their own arena */
+#ifdef __GLIBC__
     mallopt(M_ARENA_MAX, 1);
     mallopt(M_TRIM_THRESHOLD, 64 * 1024);
+#endif
 
     config = default_config();
     load_config();
