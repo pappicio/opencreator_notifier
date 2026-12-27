@@ -23,7 +23,7 @@ The plugin integrates with Moonraker and Klipper while keeping its application, 
 | **512 MB** | asks: here or on the SBC | installs here |
 | **256 MB** | goes on the SBC, after a yes | installs here, with Apprise on another machine |
 
-The one of the SBC works in tunneled mode only, but then nothing runs on the printer; this one works in SoC and in tunneled mode. If
+Both work in SoC and in tunneled mode. With the one of the SBC nothing runs on the printer, but the SBC has to stay on. If
 the SBC already has it, this installer says so and stops. Updates never ask and never stop.
 [OC Spaghetti](https://github.com/pappicio/oc-spaghetti) 0.4.0 or later finds the notifier by itself, wherever it is.
 
