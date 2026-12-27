@@ -160,7 +160,7 @@
     "custom_macros_readonly": "Modalità Tunneled: puoi abilitare e configurare le macro. Creazione, modifica ed eliminazione solo in modalità SoC.",
     "sbc_synced": "Copiata sull'SBC.",
     "sbc_failed": "Copia sull'SBC fallita (è acceso?).",
-    "sbc_no_integration": "Copiata sull'SBC, ma lì l'integrazione tunneled non è installata.",
+    "sbc_no_integration": "Copiata sull'SBC. Per le sue notifiche aggiorna lì il Mode Monitor, poi riavvia Klipper.",
     "macro_deleted": "Macro eliminata.",
     "delete_failed": "Eliminazione non riuscita: ",
     "provider_bark_description": "Configura una destinazione per le notifiche Bark",

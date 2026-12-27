@@ -285,13 +285,9 @@ The installation process:
 
 ### Tunneled Mode (external Klipper host)
 
-Nothing extra to run. If an SBC (Raspberry, Radxa, Orange Pi...) answers on Moonraker (`remote_host` in `api-server.json`, default `opencreatorsbc.local`), `install.sh` / `oc-plugin install|update` on the Creator 5 also configures it over SSH:
+Nothing extra to run, and nothing is installed on the SBC from here: no SSH. The macros run on the SBC are reported by a Klipper module that comes with its [Mode Monitor](https://github.com/pappicio/oc-tunneled-mode-monitor) 2.10.0 or later; the installer says if it has to be updated. The module that older versions of this plugin put there over SSH still works.
 
-- asks SBC SSH user (default `pi`), port (default `22`) and password: always at install, at an update only if the SBC does not have the current module, token and settings;
-- installs the Klipper module in `~/klipper/klippy/plugins`, the relay token and the `[oc_notifier]` include (backups in `~/printer_data/config/backup/`);
-- restarts Klipper, unless a print is in progress (then restart it manually afterwards).
-
-If no SBC answers, only the SoC part is installed. Notification provider credentials stay on the Creator 5; Apprise is not needed on the SBC. To redo only the SBC step: `sh scripts/install_sbc.sh` in the plugin folder.
+Notification provider credentials stay on the Creator 5; Apprise is not needed on the SBC.
 
 ---
 
@@ -350,7 +346,7 @@ The plugin uses its own data directory for configuration and secrets-related dat
 
 Klipper module and configuration are declared in `opencreator-plugin.json` and managed by `oc-plugin`. No manual includes or symbolic links are needed.
 
-Custom macros are stored in `notifier/notifier.cfg`. They can be created, edited and deleted only in SoC mode; each change is also copied to the SBC (`remote_host` in `api-server.json`) through its Moonraker API. Restart Klipper to load them. In Tunneled mode they can only be enabled and configured.
+Custom macros are stored in `notifier/notifier.cfg`. They can be created, edited and deleted in the page, in SoC and in tunneled mode; each change is also copied at once to the SBC (`remote_host` in `api-server.json`) through its Moonraker API. Restart Klipper to load them. At the first copy, the ones that only the SBC has are taken here. The page lists the macros of the Klipper in use.
 
 Sensitive information such as notification provider credentials should never be committed to the repository.
 
@@ -512,7 +508,7 @@ machines, and installs the missing ones:
 For itself, this plugin also installs or checks:
 
 - Apprise in its own Python environment on the Creator, and the Mainsail menu entry
-- on the SBC, over SSH: the Klipper module `oc_notifier` with its settings. At every install; at an update only if missing or old
+- on the SBC, nothing: it only checks that the Mode Monitor there can report the macros
 
 - **At install** it asks if an SBC is connected. If yes, it asks IP address (suggested when `opencreatorsbc.local` answers), user `[pi]`,
   SSH port `[22]` and password. Without an SBC, only the Creator side is installed.

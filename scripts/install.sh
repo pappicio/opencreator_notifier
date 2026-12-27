@@ -136,6 +136,8 @@ echo ""
 
 CURRENT_STEP="SBC tunneled integration"
 echo "[6/6] SBC tunneled integration..."
+# new install: the next copy of the custom macros starts from what both machines have
+[ "${1:-}" = --update ] || rm -f "$DATA_DIR/sbc-macros"
 OC_PLUGIN_DIR="$PLUGIN_DIR" sh "$PLUGIN_DIR/scripts/install_sbc.sh" "${1:-}" ||
     echo "WARNING: SBC not configured (SoC install is complete)."
 rm -f "$OC_PEER_OUT"

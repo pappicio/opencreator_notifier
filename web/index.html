@@ -1146,7 +1146,7 @@ function resetCustomEditor(){editingCustomMacro=null;document.getElementById('cu
 function editCustomMacro(name){const item=customMacroData.find(m=>m.name===name);if(!item)return;editingCustomMacro=name;document.getElementById('customEditorTitle').textContent=tr('edit_custom_macro','Edit Custom Macro');document.getElementById('customMacroName').value=item.name;document.getElementById('customMacroContent').value=item.content;document.getElementById('customMacroName').focus();}
 function normalizeMacroName(name){return String(name||'').trim().toUpperCase();}
 function sbcNote(sbc){
-  const texts={synced:tr('sbc_synced','Copied to SBC.'),failed:tr('sbc_failed','SBC copy failed (is it on?).'),no_integration:tr('sbc_no_integration','Copied to SBC, but the tunneled integration is not installed there.')};
+  const texts={synced:tr('sbc_synced','Copied to SBC.'),failed:tr('sbc_failed','SBC copy failed (is it on?).'),no_integration:tr('sbc_no_integration','Copied to SBC. For its notifications update the Mode Monitor there, then restart Klipper.')};
   return sbc&&texts[sbc.status]?' '+texts[sbc.status]:'';
 }
 async function syncCustomMacros(){

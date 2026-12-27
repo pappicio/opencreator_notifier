@@ -586,8 +586,6 @@ static Json *moonraker_get(const char *path, char *err, size_t errsz)
     return j;
 }
 
-static const char *SBC_INCLUDE = "[include notifier/notifier.cf[g]]";
-
 static int upload_to_sbc(const char *base, const char *folder, const char *name, const char *data, size_t len)
 {
     char boundary[40], url[400], hdr[160];
@@ -614,92 +612,143 @@ static int upload_to_sbc(const char *base, const char *folder, const char *name,
     return rc;
 }
 
-/* {"status": synced|no_file|not_configured|no_integration|failed} */
+static volatile double sbc_watch_at;   /* last time the Mode Monitor's Klipper module asked which macros to report */
+static pthread_mutex_t copy_mu = PTHREAD_MUTEX_INITIALIZER;
+
+/* The SBC reports its macros: with the module of the Mode Monitor (it asks every 30 s, while Klipper runs there, so in
+ * tunneled mode only), or with the one that older versions put there over SSH. */
+static int sbc_reports_macros(const char *base)
+{
+    char url[400];
+    HttpResp r;
+    int ok;
+
+    if (!tunneled() || (sbc_watch_at > 0 && mono_s() - sbc_watch_at < 120))
+        return 1;
+    snprintf(url, sizeof(url), "%s/server/files/config/my-printer.cfg", base);
+    if (http_request("GET", url, NULL, NULL, 0, 4, 1 << 20, &r) != 0)
+        return 0;
+    ok = r.status == 200 && strstr(r.body, "[oc_notifier]") != NULL;
+    http_resp_free(&r);
+    return ok;
+}
+
+/* The SBC runs oc-tunneled-notifier */
+static int sbc_has_notifier(const char *base)
+{
+    char url[400], *port;
+    HttpResp r;
+    int found = 0;
+
+    snprintf(url, sizeof(url) - 20, "%s", base);
+    port = strrchr(url, ':');
+    if (!port)
+        return 0;
+    snprintf(port, sizeof(url) - (size_t)(port - url), ":%d/api/host", WEB_PORT);
+    if (http_request("GET", url, NULL, NULL, 0, 3, 4096, &r) == 0) {
+        found = r.status == 200 && strstr(r.body, "\"opencreator_notifier\"") && strstr(r.body, "\"sbc\"");
+        http_resp_free(&r);
+    }
+    return found;
+}
+
+/* First copy to this SBC: the custom macros that only the SBC has are taken here, not lost. */
+static void adopt_macros(const char *theirs, size_t len)
+{
+    char root[700], dir[720], path[740], err[300], names[400] = "";
+    Json *mine = NULL, *other = NULL;
+    size_t k, i, added = 0;
+
+    snprintf(root, sizeof(root), "%s/sbc-copy", DATA);
+    snprintf(dir, sizeof(dir), "%s/notifier", root);
+    snprintf(path, sizeof(path), "%s/notifier.cfg", dir);
+    if (mkdir_p(dir, 0700) != 0 || write_file_atomic(path, theirs, len, 0600) != 0)
+        return;
+    mine = macros_read_custom(CONFIG_DIR, err, sizeof(err));
+    other = mine ? macros_read_custom(root, err, sizeof(err)) : NULL;
+    for (k = 0; other && k < other->len; k++) {
+        const char *name = jstr_or(other->items[k], "name", "");
+        for (i = 0; i < mine->len; i++)
+            if (strcasecmp(jstr_or(mine->items[i], "name", ""), name) == 0)
+                break;
+        if (i < mine->len)
+            continue;
+        jpush(mine, json_dup(other->items[k]));
+        snprintf(names + strlen(names), sizeof(names) - strlen(names), "%s%s", added++ ? ", " : "", name);
+    }
+    if (added) {
+        Json *res = macros_save_custom(CONFIG_DIR, mine, err, sizeof(err));
+        if (res)
+            LOGI("Custom macros taken from the SBC: %s", names);
+        json_free(res);
+    }
+    json_free(mine);
+    json_free(other);
+    unlink(path);
+    rmdir(dir);
+    rmdir(root);
+}
+
+/* {"status": synced|no_file|not_configured|no_integration|failed}. In both modes: the Moonraker of the SBC is always on. */
 static Json *push_custom_macros(void)
 {
-    char src[700], base[300], url[500], *data, *integ = NULL;
-    size_t dlen;
+    static int logged;
+    char src[700], marker[700], base[300], url[500], *data = NULL;
+    size_t dlen = 0;
     HttpResp r;
     Json *res = jobj();
-    int changed = 0;
+    struct stat st;
+    int changed;
 
-    snprintf(src, sizeof(src), "%s/notifier/notifier.cfg", CONFIG_DIR);
-    data = read_file(src, &dlen, 4 << 20);
-    if (!data) {
-        jset(res, "status", jstr("no_file"));
-        return res;
-    }
-    if (sbc_url(base, sizeof(base)) != 0) {
-        free(data);
+    pthread_mutex_lock(&copy_mu);
+    if (sbc_url(base, sizeof(base)) != 0 || sbc_has_notifier(base)) {      /* its own notifier has its own macros */
         jset(res, "status", jstr("not_configured"));
-        return res;
+        goto done;
     }
-
+    snprintf(src, sizeof(src), "%s/notifier/notifier.cfg", CONFIG_DIR);
+    snprintf(marker, sizeof(marker), "%s/sbc-macros", DATA);       /* there after the first copy */
     snprintf(url, sizeof(url), "%s/server/files/config/notifier/notifier.cfg", base);
-    if (http_request("GET", url, NULL, NULL, 0, 4, dlen + 1, &r) != 0)
+    if (http_request("GET", url, NULL, NULL, 0, 4, 4 << 20, &r) != 0)
         goto failed;
-    if (r.status == 404) {
-        changed = 1;
-    } else if (r.status == 200) {
-        changed = !(r.len == dlen && memcmp(r.body, data, dlen) == 0);
-    } else {
+    if (r.status != 200 && r.status != 404) {
         snprintf(r.err, sizeof(r.err), "HTTP Error %d", r.status);
         http_resp_free(&r);
         goto failed;
     }
+    if (r.status == 200 && stat(marker, &st) != 0)
+        adopt_macros(r.body, r.len);
+    data = read_file(src, &dlen, 4 << 20);
+    if (!data) {
+        http_resp_free(&r);
+        jset(res, "status", jstr("no_file"));
+        goto done;
+    }
+    changed = r.status == 404 || r.len != dlen || memcmp(r.body, data, dlen) != 0;
     http_resp_free(&r);
     if (changed && upload_to_sbc(base, "notifier", "notifier.cfg", data, dlen) != 0) {
         snprintf(r.err, sizeof(r.err), "upload failed");
         goto failed;
     }
-
-    snprintf(url, sizeof(url), "%s/server/files/config/oc_notifier.cfg", base);
-    if (http_request("GET", url, NULL, NULL, 0, 4, 65536, &r) != 0)
-        goto failed;
-    if (r.status == 404) {
-        http_resp_free(&r);
-        free(data);
-        jset(res, "status", jstr("no_integration"));
-        return res;
-    }
-    if (r.status != 200) {
-        snprintf(r.err, sizeof(r.err), "HTTP Error %d", r.status);
-        http_resp_free(&r);
-        goto failed;
-    }
-    integ = xstrdup(r.body);
-    http_resp_free(&r);
-    if (!strstr(integ, SBC_INCLUDE)) {
-        SB nb;
-        size_t n = strlen(integ);
-        while (n > 0 && integ[n - 1] == '\n')
-            integ[--n] = '\0';
-        sb_init(&nb);
-        sb_addf(&nb, "%s\n\n%s\n", integ, SBC_INCLUDE);
-        if (upload_to_sbc(base, "", "oc_notifier.cfg", nb.p, nb.n) != 0) {
-            sb_free(&nb);
-            snprintf(r.err, sizeof(r.err), "upload failed");
-            goto failed;
-        }
-        sb_free(&nb);
-    }
-    free(integ);
-    free(data);
+    write_file_atomic(marker, "", 0, 0600);
     if (changed)
         LOGI("Custom macros copied to SBC: %s", base);
-    jset(res, "status", jstr("synced"));
+    logged = 0;
+    jset(res, "status", jstr(sbc_reports_macros(base) ? "synced" : "no_integration"));
     jset(res, "changed", jbool(changed));
-    return res;
+    goto done;
 
 failed:
-    LOGW("Custom macro copy to SBC failed: %s", r.err);
+    if (!logged)        /* once, not at every try while the SBC is off */
+        LOGW("Custom macro copy to SBC failed: %s", r.err);
+    logged = 1;
     jset(res, "status", jstr("failed"));
     {
         char msg[201];
         snprintf(msg, sizeof(msg), "%s", r.err);
         jset(res, "message", jstr(msg));
     }
-    free(integ);
+done:
+    pthread_mutex_unlock(&copy_mu);
     free(data);
     return res;
 }
@@ -1089,9 +1138,8 @@ static void check_sbc_notifier(void)
 {
     static double checked;
     static int missed;
-    char url[340], *port;
-    HttpResp r;
-    int found = 0;
+    char url[300];
+    int found;
     double now = mono_s();
 
     if (!tunneled()) {
@@ -1102,13 +1150,7 @@ static void check_sbc_notifier(void)
     if (checked && now - checked < 60)
         return;
     checked = now;
-    if (sbc_url(url, sizeof(url)) == 0 && (port = strrchr(url, ':')) != NULL) {
-        snprintf(port, sizeof(url) - (size_t)(port - url), ":%d/api/host", WEB_PORT);
-        if (http_request("GET", url, NULL, NULL, 0, 3, 4096, &r) == 0) {
-            found = r.status == 200 && strstr(r.body, "\"opencreator_notifier\"") && strstr(r.body, "\"sbc\"");
-            http_resp_free(&r);
-        }
-    }
+    found = sbc_url(url, sizeof(url)) == 0 && sbc_has_notifier(url);
     missed = found ? 0 : missed + 1;
     if (found && !sbc_notifier)
         LOGI("The SBC runs its own notifier: this one keeps quiet in tunneled mode");
@@ -1921,24 +1963,28 @@ static Json *read_json_body(Req *rq, char *err, size_t errsz)
 
 /* ---- relay authentication ---- */
 
+static int from_sbc(const Req *rq)
+{
+    char ip[64];
+    int v6;
+    struct in_addr a;
+
+    return remote_host_ip(ip, sizeof(ip), &v6) == 0 && !v6 && inet_pton(AF_INET, ip, &a) == 1 &&
+           ntohl(a.s_addr) == rq->peer_ip;
+}
+
+/* klippy/oc_notifier.py here, with the token; the SBC by its address */
 static int authenticate_relay(Req *rq)
 {
-    char ip[64], *text, *dec;
-    int v6;
+    char *text, *dec;
     const char *p;
     unsigned char raw[1024];
     size_t rawlen;
     char *colon, stored[256] = "";
     Json *j, *oc;
-    int allowed = (rq->peer_ip >> 24) == 127;
 
-    if (!allowed && remote_host_ip(ip, sizeof(ip), &v6) == 0 && !v6) {
-        struct in_addr a;
-        if (inet_pton(AF_INET, ip, &a) == 1 && ntohl(a.s_addr) == rq->peer_ip)
-            allowed = 1;
-    }
-    if (!allowed)
-        return 0;
+    if ((rq->peer_ip >> 24) != 127)
+        return from_sbc(rq);
     if (strncasecmp(rq->auth, "basic ", 6) != 0)
         return 0;
     p = rq->auth + 6;
@@ -2722,16 +2768,11 @@ static int trust_match(const char *entry, uint32_t ip)
 /* the printer itself and the SBC always; then Moonraker's list (cached) */
 static int plugin_trusted(const Req *rq)
 {
-    char ip[64];
-    int v6, ok = 0;
+    int ok = 0;
     size_t k;
-    struct in_addr a;
     double now;
 
-    if ((rq->peer_ip >> 24) == 127)
-        return 1;
-    if (remote_host_ip(ip, sizeof(ip), &v6) == 0 && !v6 && inet_pton(AF_INET, ip, &a) == 1 &&
-        ntohl(a.s_addr) == rq->peer_ip)
+    if ((rq->peer_ip >> 24) == 127 || from_sbc(rq))
         return 1;
     pthread_mutex_lock(&trust_mu);
     now = mono_s();
@@ -3183,6 +3224,54 @@ static const char *template_for_event(const char *key)
     return NULL;
 }
 
+/* Tunneled: the macros of the Klipper of the SBC, in the shape of macros_scan_existing(). The custom ones are left out. */
+static Json *sbc_existing_macros(void)
+{
+    char err[300] = "";
+    Json *list = moonraker_get("/printer/objects/list", err, sizeof(err)), *mine, *out = jobj(), *macros = jarr(),
+         *warnings = jarr(), *files = jarr(), *objects;
+    size_t k, i;
+
+    objects = list ? jget(jget(list, "result"), "objects") : NULL;
+    mine = macros_read_custom(CONFIG_DIR, err, sizeof(err));
+    if (!objects || objects->t != J_ARR) {
+        Json *w = jobj();
+        jset(w, "file", jstr("SBC"));
+        jset(w, "error", jstr("Klipper of the SBC not ready"));
+        jpush(warnings, w);
+    }
+    for (k = 0; objects && objects->t == J_ARR && k < objects->len; k++) {
+        const char *o = objects->items[k]->t == J_STR ? objects->items[k]->s : "";
+        Json *m;
+        if (strncasecmp(o, "gcode_macro ", 12) != 0)
+            continue;
+        for (i = 0; mine && i < mine->len; i++)
+            if (strcasecmp(jstr_or(mine->items[i], "name", ""), o + 12) == 0)
+                break;
+        if (mine && i < mine->len)
+            continue;
+        m = jobj();
+        jset(m, "name", jstr(o + 12));
+        jset(m, "file", jstr("SBC"));
+        jset(m, "line", jint(0));
+        jset(m, "duplicated", jbool(0));
+        jset(m, "definition_index", jint(1));
+        jset(m, "definition_count", jint(1));
+        jpush(macros, m);
+    }
+    json_free(list);
+    json_free(mine);
+    jpush(files, jstr("SBC"));
+    jset(out, "entry_file", jstr("printer.cfg"));
+    jset(out, "files", files);
+    jset(out, "macro_definition_count", jint((long long)macros->len));
+    jset(out, "macros", macros);
+    jset(out, "warnings", warnings);
+    jset(out, "file_count", jstr(""));
+    jset(out, "duplicate_names", jarr());
+    return out;
+}
+
 static void with_sbc(Json *res)
 {
     jset(res, "sbc", push_custom_macros());
@@ -3208,6 +3297,28 @@ static void handle_get(Req *rq)
         Json *j = jobj();
         jset(j, "app", jstr("opencreator_notifier"));
         jset(j, "host", jstr("printer"));
+        send_json(rq, 200, j);
+        return;
+    }
+    if (!strcmp(r, "/api/macro-watch")) { /* the Klipper module of the Mode Monitor, on the SBC: which macros to report */
+        Json *j, *list, *cfg, *prefs;
+        size_t k;
+        if ((rq->peer_ip >> 24) != 127 && !from_sbc(rq)) {
+            send_err(rq, 403, "Only for the SBC");
+            return;
+        }
+        sbc_watch_at = mono_s();
+        j = jobj();
+        list = jarr();
+        cfg = cfg_snapshot();
+        prefs = normalize_macro_preferences(jget(cfg, "macro_preferences"));
+        for (k = 0; k < prefs->len; k++)
+            if (jbool_get(prefs->items[k], "enabled", 0) && jbool_get(prefs->items[k], "notify", 0))
+                jpush(list, jstr(prefs->keys[k]));
+        json_free(prefs);
+        json_free(cfg);
+        jset(j, "host", jstr("printer"));
+        jset(j, "macros", list);
         send_json(rq, 200, j);
         return;
     }
@@ -3354,7 +3465,7 @@ static void handle_get(Req *rq)
     }
     if (!strcmp(r, "/api/macros/existing")) {
         char err[300];
-        Json *m = macros_scan_existing(CONFIG_DIR, err, sizeof(err)), *j = jobj();
+        Json *m = tunneled() ? sbc_existing_macros() : macros_scan_existing(CONFIG_DIR, err, sizeof(err)), *j = jobj();
         if (!m) {
             json_free(j);
             LOGE("Web request failed: %s", err);
@@ -3375,7 +3486,7 @@ static void handle_get(Req *rq)
             return;
         }
         jset(j, "macros", m);
-        jset(j, "editable", jbool(!tunneled()));
+        jset(j, "editable", jbool(1));
         send_json(rq, 200, j);
         return;
     }
@@ -3738,24 +3849,14 @@ static void handle_post(Req *rq)
         goto done;
     }
     if (!strcmp(r, "/api/macros/sync")) {
-        Json *j = jobj(), *s;
-        if (tunneled()) {
-            s = jobj();
-            jset(s, "status", jstr("tunneled"));
-        } else {
-            s = push_custom_macros();
-        }
-        jset(j, "sbc", s);
+        Json *j = jobj();
+        with_sbc(j);
         send_json(rq, 200, j);
         goto done;
     }
     if (!strcmp(r, "/api/macros/custom")) {
-        Json *macros, *keep, *scan, *res, *cfgprefs, *kept, *existing;
+        Json *macros, *keep, *scan, *res, *cfgprefs, *kept, *existing, *before;
         size_t k;
-        if (tunneled()) {
-            send_err(rq, 403, "Custom macros can be changed only in SoC mode");
-            return;
-        }
         values = read_json_body(rq, err, sizeof(err));
         if (!values || values->t != J_OBJ) {
             send_fail(rq, values ? "'list' object has no attribute 'get'" : err);
@@ -3766,8 +3867,10 @@ static void handle_post(Req *rq)
             send_fail(rq, "Macros must be a list");
             goto done;
         }
+        before = macros_read_custom(CONFIG_DIR, err, sizeof(err));
         res = macros_save_custom(CONFIG_DIR, macros, err, sizeof(err));
         if (!res) {
+            json_free(before);
             send_fail(rq, err);
             goto done;
         }
@@ -3791,11 +3894,21 @@ static void handle_post(Req *rq)
             jset(keep, nm, jbool(1));
         }
         json_free(scan);
+        /* only the preferences of the macros deleted now go: the others can be of the SBC */
+        for (k = 0; before && k < before->len; k++) {
+            char nm[300];
+            snprintf(nm, sizeof(nm), "%s", jstr_or(before->items[k], "name", ""));
+            str_upper(nm);
+            if (jget(keep, nm))
+                continue;
+            jset(keep, nm, jbool(0));
+        }
+        json_free(before);
         pthread_mutex_lock(&config_mu);
         cfgprefs = normalize_macro_preferences(jget(config, "macro_preferences"));
         kept = jobj();
         for (k = 0; k < cfgprefs->len; k++)
-            if (jget(keep, cfgprefs->keys[k]))
+            if (!jget(keep, cfgprefs->keys[k]) || jbool_get(keep, cfgprefs->keys[k], 0))
                 jset(kept, cfgprefs->keys[k], json_dup(cfgprefs->items[k]));
         jset(config, "macro_preferences", kept);
         save_config_data_only();
@@ -3951,10 +4064,6 @@ static void handle_delete(Req *rq)
         send_error_page(rq, 404);
         return;
     }
-    if (tunneled()) {
-        send_err(rq, 403, "Custom macros can be changed only in SoC mode");
-        return;
-    }
     url_decode(rq->path + strlen(prefix), strlen(rq->path + strlen(prefix)), name, sizeof(name));
     {
         size_t k, n = strlen(name);
@@ -4023,21 +4132,15 @@ static void *conn_thread(void *arg)
     return NULL;
 }
 
+/* The custom macros on the SBC too: at the start, then every 5 minutes (it can have been off) */
 static void *sync_thread(void *arg)
 {
-    int k;
     (void)arg;
-    for (k = 0; k < 5; k++) {
-        Json *r;
-        int failed;
-        if (tunneled())
-            return NULL;
-        r = push_custom_macros();
-        failed = !strcmp(jstr_or(r, "status", ""), "failed");
+    for (;;) {
+        Json *r = push_custom_macros();
+        int failed = !strcmp(jstr_or(r, "status", ""), "failed");
         json_free(r);
-        if (!failed)
-            return NULL;
-        sleep(60);
+        sleep(failed ? 60 : 300);
     }
     return NULL;
 }
