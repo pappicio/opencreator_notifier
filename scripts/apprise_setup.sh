@@ -39,8 +39,6 @@ if [ -z "$WANT" ]; then
         if [ "$SMALL" = 1 ]; then
             say "This printer has 256 MB of memory: Apprise has to run on another machine of your network"
             say "(SBC, Raspberry, PC, NAS...), nothing is installed here."
-            say "In tunneled mode it is better to install the notifier on the SBC instead (Ctrl+C here), with:"
-            say "  oc-plugin install $SBC_PLUGIN"
             ANSWER=2
         else
             say "  1) on this machine"

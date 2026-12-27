@@ -16,10 +16,16 @@ The plugin integrates with Moonraker and Klipper while keeping its application, 
 | **Creator 5** (this one, native C) | `oc-plugin install https://github.com/pappicio/opencreator_notifier` |
 | **SBC**, in tunneled mode (Python) | `oc-plugin install https://github.com/pappicio/oc-tunneled-notifier` |
 
-**One is enough**: if the SBC already has its own, the installer says so and stops, and the one of the SBC does the same. To
-change, remove one and install the other. This one works in SoC and in tunneled mode; the one of the SBC in tunneled mode
-only, but then nothing runs on the printer. [OC Spaghetti](https://github.com/pappicio/oc-spaghetti) 0.4.0 or later finds the
-notifier by itself, wherever it is.
+**Only one of the two is installed**, and this installer asks:
+
+| Printer | With an SBC | Without |
+|---|---|---|
+| **512 MB** | asks: here or on the SBC | installs here |
+| **256 MB** | goes on the SBC, after a yes | installs here, with Apprise on another machine |
+
+The one of the SBC works in tunneled mode only, but then nothing runs on the printer; this one works in SoC and in tunneled mode. If
+the SBC already has it, this installer says so and stops. Updates never ask and never stop.
+[OC Spaghetti](https://github.com/pappicio/oc-spaghetti) 0.4.0 or later finds the notifier by itself, wherever it is.
 
 The installer asks where **Apprise** (the program that delivers the notifications) runs:
 
