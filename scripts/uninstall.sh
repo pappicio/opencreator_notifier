@@ -17,4 +17,7 @@ fi
 NAVI="$CONFIG_DIR/.theme/navi.json" NAVI_HOST="$MY_NAME" "$BASE_PYTHON" -I "$PLUGIN_DIR/scripts/oc_navi.py" remove "OC Notifier" 8888 "/" "M12,8A4,4 0 1,0 12,16A4,4 0 1,0 12,8M12,2A10,10 0 1,0 12,22A10,10 0 0,0 12,2Z" 91 ||
     echo "WARNING: Mainsail menu not changed."
 
+SCREEN_CMD=/usr/data/opencreator/bridge/cmd/oc-happyscreen      # its page on the touchscreen
+[ ! -x "$SCREEN_CMD" ] || "$SCREEN_CMD" --own remove opencreator_notifier || true
+
 echo "[OpenCreator Notifier] Configuration, custom macros and plugin data preserved."

@@ -19,7 +19,7 @@ endif
 LDLIBS  := -lcrypt -lpthread
 
 TARGET  := scripts/oc-notifier
-SRC     := src/notifier.c src/json.c src/util.c src/macros.c
+SRC     := src/notifier.c src/json.c src/util.c src/macros.c src/happyscreen.c src/happypage.c
 HDR     := $(wildcard src/*.h)
 
 all: $(TARGET)

@@ -178,6 +178,13 @@ button.secondary{background:#465363}
 <div id="plugin_list"></div>
 <div id="pluginNotice" role="status"></div>
 </section>
+<section class="card" id="hsbar" hidden>
+<h2>HappyScreen</h2>
+<label class="check"><input type="checkbox" id="hs_on" onchange="setScreen({on: this.checked})"> <span data-i18n="hs_add">Add to HappyScreen</span></label>
+<div id="hs_items"></div>
+<p class="muted" id="hs_note"></p>
+</section>
+
 <section id="macroExistingPage" class="card page-panel" hidden>
 <div class="macro-title"><h2 data-i18n="existing_macros">Existing Macros</h2><div class="macro-toolbar"><button type="button" class="secondary" onclick="loadExistingMacros()" data-i18n="refresh">Refresh</button><button type="button" class="secondary" onclick="closeMacroPages()" data-i18n="back_main">Back to Main Page</button></div></div>
 <p class="sub" data-i18n="existing_macros_intro">Macros reachable from printer.cfg. The notifier.cfg custom-macro file is excluded.</p>
@@ -353,6 +360,7 @@ function applyLanguage(pack) {
   if (typeof renderProviders === 'function') renderProviders();
   if (typeof renderServices === 'function') renderServices();
   if (typeof renderPlugins === 'function') renderPlugins();
+  if (typeof renderScreen === 'function') renderScreen();
   if (typeof renderMacroRoute === 'function' &&
       (window.location.hash === '#/existing' || window.location.hash === '#/custom')) {
     renderMacroRoute();
@@ -620,6 +628,50 @@ function renderServices() {
 
 let notifierPlugins = [];
 
+let screenChoice = null;
+async function loadScreen() {
+  try { screenChoice = await api('/api/screen'); } catch(error) { screenChoice = null; }
+  renderScreen();
+}
+async function setScreen(change) {
+  try {
+    screenChoice = await api('/api/screen', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(change)
+    });
+    renderScreen();
+  } catch(error) {
+    document.getElementById('hs_note').textContent = tr('error_prefix', 'Error: ') + error.message;
+  }
+  setTimeout(loadScreen, 3000);
+}
+function renderScreen() {
+  document.getElementById('hsbar').hidden = !screenChoice;
+  if (!screenChoice) return;
+  const {on, items, note, parts} = screenChoice;
+  document.getElementById('hs_on').checked = on;
+  document.getElementById('hs_note').textContent = on
+    ? tr('hs_yes', "The Notifier page is on the printer's touchscreen.") + (note ? ' ' + note : '')
+    : tr('hs_off', "No page on the printer's touchscreen.");
+  const box = document.getElementById('hs_items');
+  box.textContent = '';
+  for (const part of on ? parts : []) {
+    const label = document.createElement('label'), tick = document.createElement('input');
+    const [kind, name] = part.id.split(/:(.*)/);
+    label.className = 'check';
+    tick.type = 'checkbox';
+    tick.checked = items.includes(part.id);
+    tick.onchange = () => {
+      const others = screenChoice.items.filter(x => x !== part.id && parts.some(p => p.id === x));
+      setScreen({items: tick.checked ? others.concat(part.id) : others});
+    };
+    label.append(tick, ' ' + tr('hs_' + kind, part.text) +
+      (name ? ' ' + (kind === 'event' ? tr('event_' + name, part.text) : part.text.replace(/^To /, '')) : ''));
+    box.append(label);
+  }
+}
+
 function applyPlugins(data) {
   notifierPlugins = data.plugins || [];
   document.getElementById('enable_plugins').checked = data.enabled !== false;
@@ -858,6 +910,7 @@ async function loadConfig() {
 
   renderServices();
   await loadPlugins();
+  loadScreen();
   configureStatusTimer(c.web_refresh_interval);
 }
 

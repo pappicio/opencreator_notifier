@@ -32,11 +32,13 @@
 #include <unistd.h>
 #include <dirent.h>
 
+#include "happypage.h"
 #include "json.h"
 #include <malloc.h>
 #include "macros.h"
 #include "util.h"
 
+#define VERSION "0.12.0"
 #define SESSION_TTL (30 * 60)
 #define COOKIE_NAME "oc_opencreator_notifier"
 #define MAX_SESSIONS 64
@@ -852,6 +854,24 @@ static void form_field(SB *b, const char *boundary, const char *name, const char
 
 /* Apprise on another machine: POST /notify/, one call per service. Works with server/ of this plugin and with
  * the official caronc/apprise server. No Python here. */
+/* Who got the message, for the test on the touchscreen: only that thread asks for it. */
+typedef struct {
+    char sent[160], failed[120], why[160];
+} Outcome;
+static __thread Outcome *outcome;
+
+static void note_result(const char *name, const char *why)      /* why NULL: sent */
+{
+    char *to;
+    size_t sz, l;
+    if (!outcome) return;
+    to = why ? outcome->failed : outcome->sent;
+    sz = why ? sizeof(outcome->failed) : sizeof(outcome->sent);
+    l = strlen(to);
+    snprintf(to + l, sz - l, "%s%s", l ? ", " : "", name);
+    if (why && !outcome->why[0]) snprintf(outcome->why, sizeof(outcome->why), "%s", why);
+}
+
 static void send_to_server(const char *server, const Json *services, const char *title, const char *message,
                            const char *attachment, const char *log_prefix)
 {
@@ -885,13 +905,16 @@ static void send_to_server(const char *server, const Json *services, const char 
                  boundary);
         if (http_request("POST", url, hdr, body.p, body.n, 120, 64 * 1024, &r) != 0) {
             LOGW("%sotification failed for %s: Apprise server %s: %s", log_prefix, name, server, r.err);
+            note_result(name, "the Apprise server does not answer");
         } else if (r.status >= 200 && r.status < 300 && r.status != 204) {
             LOGI("%sotification sent: %s (Apprise server)", log_prefix, name);
+            note_result(name, NULL);
             http_resp_free(&r);
         } else {
             Json *j = json_parse(r.body, r.len, NULL, 0);
             snprintf(detail, sizeof(detail), "%s", j && j->t == J_OBJ ? jstr_or(j, "error", "") : "");
             LOGW("%sotification failed for %s: Apprise server %s: HTTP %d %s", log_prefix, name, server, r.status, detail);
+            note_result(name, detail[0] ? detail : "refused");
             json_free(j);
             http_resp_free(&r);
         }
@@ -948,6 +971,7 @@ static void send_to_all(const Json *services, const char *title, const char *mes
             nl = strrchr(err, '\n');
         }
         LOGW("Notification helper failed (exit %d): %s", rc, nl ? nl + 1 : err);
+        note_result("anybody", "Apprise did not start, see the log");
         free(out);
         return;
     }
@@ -955,15 +979,18 @@ static void send_to_all(const Json *services, const char *title, const char *mes
     free(out);
     if (!results || results->t != J_ARR) {
         LOGW("Notification helper returned invalid data");
+        note_result("anybody", "Apprise did not start, see the log");
         json_free(results);
         return;
     }
     for (k = 0; k < results->len; k++) {
         Json *r = results->items[k];
-        if (jtruthy(jget(r, "success")))
+        int ok = jtruthy(jget(r, "success"));
+        if (ok)
             LOGI("%sotification sent: %s", log_prefix, jstr_or(r, "name", ""));
         else
             LOGW("%sotification failed for %s: %s", log_prefix, jstr_or(r, "name", ""), jstr_or(r, "message", ""));
+        note_result(jstr_or(r, "name", ""), ok ? NULL : jstr_or(r, "message", ""));
     }
     json_free(results);
 }
@@ -3210,6 +3237,162 @@ static void send_plugins(Req *rq)
     send_json(rq, 200, j);
 }
 
+/* ---- the page on the touchscreen: names of services only, never an address or a token ---- */
+
+static const char *const EVENT_NAMES[] = {"Printer started", "Print started", "Print paused", "Print resumed", "Print completed",
+                                          "Print error", "Print cancelled"};     /* as EVENT_KEYS */
+
+static Json *screen_parts(void)
+{
+    Json *a = jarr(), *cfg = cfg_snapshot(), *all = jget(cfg, "services");
+    char id[90], text[120];
+    size_t k;
+    jpush(a, hp_part("service", "switch", "Notifications", NULL, NULL));
+    jpush(a, hp_part("test", "button", "Send a test", NULL, NULL));
+    jpush(a, hp_part("photo", "button", "Send a picture of now", NULL, NULL));
+    jpush(a, hp_part("plugins", "switch", "From the other plugins", NULL, NULL));
+    for (k = 0; all && all->t == J_ARR && k < all->len; k++) {
+        snprintf(id, sizeof(id), "to:%.64s", jstr_or(all->items[k], "id", ""));
+        snprintf(text, sizeof(text), "To %s", jstr_or(all->items[k], "name", ""));
+        jpush(a, hp_part(id, "switch", text, NULL, NULL));
+    }
+    for (k = 0; EVENT_KEYS[k]; k++) {
+        snprintf(id, sizeof(id), "event:%s", EVENT_KEYS[k]);
+        jpush(a, hp_part(id, "switch", EVENT_NAMES[k], NULL, NULL));
+    }
+    json_free(cfg);
+    return a;
+}
+
+static Json *screen_first(void)
+{
+    Json *a = jarr();
+    jpush(a, jstr("service"));
+    jpush(a, jstr("test"));
+    jpush(a, jstr("photo"));
+    return a;
+}
+
+static Json *screen_values(void)
+{
+    Json *j = jobj(), *cfg = cfg_snapshot(), *all = jget(cfg, "services"), *events = jget(cfg, "events");
+    char id[90];
+    size_t k;
+    jset(j, "service", jbool(cfg_bool(cfg, "enable_service", 1)));
+    jset(j, "plugins", jbool(cfg_bool(cfg, "enable_plugins", 1)));
+    for (k = 0; all && all->t == J_ARR && k < all->len; k++) {
+        snprintf(id, sizeof(id), "to:%.64s", jstr_or(all->items[k], "id", ""));
+        jset(j, id, jbool(cfg_bool(all->items[k], "enabled", 1)));
+    }
+    for (k = 0; EVENT_KEYS[k]; k++) {
+        snprintf(id, sizeof(id), "event:%s", EVENT_KEYS[k]);
+        jset(j, id, jbool(events && events->t == J_OBJ ? cfg_bool(events, EVENT_KEYS[k], 1) : 1));
+    }
+    json_free(cfg);
+    return j;
+}
+
+static Json *screen_hidden(void)
+{
+    Json *a = jarr(), *cfg = cfg_snapshot();
+    if (!cfg_bool(cfg, "enable_service", 1)) {
+        jpush(a, jstr("test"));
+        jpush(a, jstr("photo"));
+    }
+    json_free(cfg);
+    return a;
+}
+
+static void screen_line(char *t, size_t sz, const char **colour)
+{
+    Json *cfg = cfg_snapshot(), *all = jget(cfg, "services");
+    size_t k, n = all && all->t == J_ARR ? all->len : 0;
+    int on = 0;
+    for (k = 0; k < n; k++) on += cfg_bool(all->items[k], "enabled", 1);
+    *colour = "warning";
+    if (!cfg_bool(cfg, "enable_service", 1)) snprintf(t, sz, "Notifications are off");
+    else if (!strcmp(runtime_state(cfg), "sbc")) snprintf(t, sz, "Quiet: the notifier of the SBC is in charge");
+    else if (!n) snprintf(t, sz, "No service yet: add one in the page of Notifier, in a browser");
+    else if (!on) snprintf(t, sz, "All the services are off");
+    else {
+        char last[64];
+        pthread_mutex_lock(&state_mu);
+        snprintf(last, sizeof(last), "%s", st_last_event);
+        pthread_mutex_unlock(&state_mu);
+        if (!strcmp(last, "None")) snprintf(t, sz, "On");
+        else snprintf(t, sz, "On. Last: %s", last);
+        *colour = "success";
+    }
+    json_free(cfg);
+}
+
+static void screen_work(const char *what, char *t, size_t sz, const char **colour)
+{
+    const char *kv[] = {NULL};
+    char *text = notification_text("test_message", kv);
+    Outcome o;
+    memset(&o, 0, sizeof(o));
+    outcome = &o;
+    deliver(text, NULL, NULL, !strcmp(what, "photo"), NULL);
+    outcome = NULL;
+    free(text);
+    *colour = "danger";
+    if (o.failed[0]) snprintf(t, sz, "Not sent to %s: %s", o.failed, o.why);
+    else if (!o.sent[0]) snprintf(t, sz, "Not sent: no service is on");
+    else {
+        snprintf(t, sz, "Sent to %s", o.sent);
+        *colour = "success";
+    }
+}
+
+static int screen_tap(const char *id, int on, char *err, size_t esz)
+{
+    (void)err;
+    (void)esz;
+    if (!strcmp(id, "test") || !strcmp(id, "photo")) {
+        hp_later("Sending...", screen_work, id, 256 * 1024);
+        return 0;
+    }
+    pthread_mutex_lock(&config_mu);
+    if (!strcmp(id, "service")) jset(config, "enable_service", jbool(on));
+    else if (!strcmp(id, "plugins")) jset(config, "enable_plugins", jbool(on));
+    else if (starts_with(id, "event:")) {
+        Json *events = jget(config, "events");
+        if (events && events->t == J_OBJ) jset(events, id + 6, jbool(on));
+    } else {
+        Json *all = jget(config, "services");
+        size_t k;
+        for (k = 0; all && all->t == J_ARR && k < all->len; k++)
+            if (!strncmp(jstr_or(all->items[k], "id", ""), id + 3, 64)) jset(all->items[k], "enabled", jbool(on));
+    }
+    save_config();
+    pthread_mutex_unlock(&config_mu);
+    return 0;
+}
+
+static int screen_moonraker(char *url, size_t sz)
+{
+    moonraker_url(url, sz);
+    return 0;
+}
+
+static void screen_log(const char *text) { LOGI("%s", text); }
+
+static void screen_start(void)
+{
+    static const HpConf page = {screen_parts, screen_first, screen_values, screen_hidden, screen_line, screen_tap};
+    static HsConf hs;
+    hs.page = "opencreator_notifier";
+    hs.key = "oc-notifier-screen";
+    hs.agent = "oc_notifier";
+    hs.version = VERSION;
+    hs.data = DATA;
+    hs.root = envd("OC_DIR", "/usr/data/opencreator");
+    hs.moonraker = screen_moonraker;
+    hs.log = screen_log;
+    hp_start(&hs, &page);
+}
+
 /* ---- request dispatch ---- */
 
 static const char *template_for_event(const char *key)
@@ -3453,6 +3636,10 @@ static void handle_get(Req *rq)
         Json *j = jobj();
         jset(j, "providers", provider_definitions());
         send_json(rq, 200, j);
+        return;
+    }
+    if (!strcmp(r, "/api/screen")) {
+        send_json(rq, 200, hp_shown());
         return;
     }
     if (!strcmp(r, "/api/plugins")) {
@@ -3780,6 +3967,7 @@ static void handle_post(Req *rq)
                 save_config();
             }
             pthread_mutex_unlock(&config_mu);
+            hs_edited();
             {
                 Json *j = jobj();
                 jset(j, "ok", jbool(1));
@@ -3793,6 +3981,14 @@ static void handle_post(Req *rq)
             send_fail(rq, err);
             goto done;
         }
+    }
+    if (!strcmp(r, "/api/screen")) {
+        Json *j;
+        values = read_json_body(rq, err, sizeof(err));
+        j = values && values->t == J_OBJ ? hp_set(values, err, sizeof(err)) : NULL;
+        if (j) send_json(rq, 200, j);
+        else send_fail(rq, err);
+        goto done;
     }
     if (!strcmp(r, "/api/plugins")) {
         Json *id, *on;
@@ -3934,6 +4130,7 @@ static void handle_post(Req *rq)
             send_fail(rq, err);
         } else {
             Json *j = jobj();
+            hs_edited();                /* another name, one service less */
             jset(j, "ok", jbool(1));
             send_json(rq, 200, j);
         }
@@ -4249,6 +4446,7 @@ int main(void)
 
     spawn(monitor_thread, 256 * 1024);
     spawn(sync_thread, 192 * 1024);
+    screen_start();
 
     ls = socket(AF_INET, SOCK_STREAM, 0);
     setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));

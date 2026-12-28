@@ -120,6 +120,20 @@ Depending on the number of configured providers, notification frequency and serv
 
 ---
 
+## On the touchscreen
+
+With [HappyScreen](https://opencreatorcfw.github.io/happyscreen/) 0.8.0 or newer the printer's touchscreen can have a **Notifier**
+page. Turn on **Add to HappyScreen** in the web page and tick what you want there; it is saved at once. It is off until you want it.
+On the screen: **Settings**, **HappyPlugins**, or hold a widget on the home screen and add **Notifier**.
+
+- It can switch all the notifications on and off, or only one service, one event or the other plugins; send a test and a picture of
+  now, and it says if a service refused it.
+- **There is no login on the touchscreen**: who can touch it, or use the Moonraker of the printer, can use what you ticked. It shows
+  only the names of the services, never addresses or tokens.
+- The choice is kept on the printer, so it is the same for this plugin and for oc-tunneled-notifier.
+- The page talks with this plugin through Moonraker, never through Klipper, and only while it is open. The API Server of the printer
+  (1.25.0 or newer) puts it there and takes it away.
+
 ## Macro Notifications
 
 The plugin provides separate management pages for existing macros and custom macros.
@@ -508,6 +522,7 @@ machines, and installs the missing ones:
 For itself, this plugin also installs or checks:
 
 - Apprise in its own Python environment on the Creator, and the Mainsail menu entry
+- if you turn it on, its page on the touchscreen (removed with the plugin)
 - on the SBC, nothing: it only checks that the Mode Monitor there can report the macros
 
 - **At install** it asks if an SBC is connected. If yes, it asks IP address (suggested when `opencreatorsbc.local` answers), user `[pi]`,

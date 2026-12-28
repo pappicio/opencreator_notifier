@@ -30,3 +30,4 @@ data/*
 .ruff_cache/
 .coverage
 htmlcov/
+compila.sh
