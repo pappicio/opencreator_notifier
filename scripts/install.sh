@@ -15,9 +15,9 @@ now "Checking the other machine (mDNS, API Server, Mode Monitor)..."
 OC_PEER_OUT="$(mktemp 2>/dev/null || echo "/tmp/oc-peer.$$")"; export OC_PEER_OUT    # its answers, for the SBC step below
 # Other side (SoC / SBC), mDNS, API Server and Mode Monitor: asks, and installs only what is missing. Never fatal.
 OC_PEER_KEEP=1 sh "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/scripts/oc-peer.sh" soc "${1:-}" || true
-# Here, or on the SBC? With 256 MB of memory there; without an SBC it stays here, with Apprise on another machine
+# Here, or on the SBC? With 256 MB of memory only there: without an SBC it is not installed
 if [ "${1:-}" != --update ]; then
-    OC_SBC_NOTE="The SBC has to stay on" sh "$PLUGIN_DIR/scripts/oc-side.sh" choose oc-tunneled-notifier "OC Notifier" 8888 --small-ok ||
+    OC_SBC_NOTE="The SBC has to stay on" sh "$PLUGIN_DIR/scripts/oc-side.sh" choose oc-tunneled-notifier "OC Notifier" 8888 ||
         { rm -f "$OC_PEER_OUT"; exit 1; }
 fi
 

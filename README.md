@@ -21,7 +21,7 @@ The plugin integrates with Moonraker and Klipper while keeping its application, 
 | Printer | With an SBC | Without |
 |---|---|---|
 | **512 MB** | asks: here or on the SBC | installs here |
-| **256 MB** | goes on the SBC, after a yes | installs here, with Apprise on another machine |
+| **256 MB** | goes on the SBC, after a yes | not installed: it says why |
 
 Both work in SoC and in tunneled mode. With the one of the SBC nothing runs on the printer, but the SBC has to stay on. If
 the SBC already has it, this installer says so and stops. Updates never ask and never stop.
@@ -31,7 +31,7 @@ The installer asks where **Apprise** (the program that delivers the notification
 
 1. **on this machine**: installed in its own Python environment, as always. Only on printers with 512 MB of memory;
 2. **on another machine of your network**, by IP address (SBC, Raspberry, PC, NAS...): nothing is installed here, no Python
-   environment. The only choice on printers with 256 MB.
+   environment. The only choice on a printer with 256 MB that already has this plugin.
 
 Updates ask nothing and keep the choice. To change it: `sh scripts/apprise_setup.sh` in the plugin folder, then
 `oc-plugin restart opencreator_notifier`; the address alone can also be changed in the web page (**Apprise server**).
