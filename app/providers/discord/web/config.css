@@ -128,3 +128,4 @@ button:disabled { opacity: .45; cursor: not-allowed; }
         height: 44px;
     }
 }
+small { display: block; color: #9ba8b5; margin-top: 6px; }

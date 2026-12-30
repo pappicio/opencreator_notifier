@@ -23,6 +23,11 @@
       <input id="serviceName" maxlength="80" data-i18n-placeholder="service_name_placeholder" placeholder="e.g. Workshop Discord" required>
     </div>
     <div class="field">
+      <label for="webhookLink" data-i18n="webhook_link">Webhook link</label>
+      <input id="webhookLink" type="text" autocomplete="off" spellcheck="false" placeholder="https://discord.com/api/webhooks/...">
+      <small data-i18n="webhook_link_hint">Paste the whole link copied from Discord: ID and token are filled in from it.</small>
+    </div>
+    <div class="field">
       <label for="webhookId" data-i18n="webhook_id">Webhook ID</label>
       <input id="webhookId" type="text" autocomplete="off" data-i18n-placeholder="webhook_id_placeholder" placeholder="Discord Webhook ID" required>
     </div>

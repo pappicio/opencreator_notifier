@@ -53,7 +53,31 @@ async function loadConfiguration() {
   }
 }
 
+// https://discord.com/api/webhooks/ID/TOKEN, whole, in any of the three fields
+function splitLink(text) {
+  const found = text.trim().match(/\/webhooks\/([0-9]{17,22})\/([A-Za-z0-9._-]{20,200})(?:[\/?#].*)?$/);
+  return found && {id: found[1], token: found[2]};
+}
+
+function takeLink(event) {
+  const input = event.target;
+  const text = input.value.trim();
+  if (input.id !== 'webhookLink' && !text.includes('/webhooks/')) return true;
+  if (!text) return true;
+  const link = splitLink(text);
+  if (!link) {
+    showNotice(t('webhook_link_bad'), true);
+    return false;
+  }
+  el('webhookId').value = link.id;
+  el('webhookToken').value = link.token;
+  el('webhookLink').value = '';
+  showNotice(t('webhook_link_ok'));
+  return true;
+}
+
 async function saveConfiguration() {
+  if (!takeLink({target: el('webhookLink')})) return;
   const name = el('serviceName').value.trim();
   const webhookId = el('webhookId').value.trim();
   const webhookToken = el('webhookToken').value.trim();
@@ -123,6 +147,9 @@ function goBack() {
   window.location.href = '/';
 }
 
+for (const id of ['webhookLink', 'webhookId', 'webhookToken']) {
+  el(id).addEventListener('input', takeLink);
+}
 el('saveButton').addEventListener('click', saveConfiguration);
 el('testButton').addEventListener('click', testNotification);
 el('backButton').addEventListener('click', goBack);
