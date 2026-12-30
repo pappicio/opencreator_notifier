@@ -376,6 +376,10 @@ async function loadLanguage(code) {
     code = 'en';
   }
   if (!pack || pack.version !== 2 || !pack.interface || !pack.notifications) throw new Error('Invalid language pack');
+  if (code !== 'en') {  // what a language does not have yet is shown in English
+    const english = await api('/api/languages/en.json');
+    pack.interface = Object.assign({}, english.interface, pack.interface);
+  }
   applyLanguage(pack);
   document.getElementById('language').value = code;
 }
@@ -409,7 +413,7 @@ async function downloadLanguage() {
 }
 async function uploadLanguage(file) {
   try {
-    if (!file || file.size > 16384) throw new Error(currentPack.interface.invalid_file_size);
+    if (!file || file.size > 262144) throw new Error(currentPack.interface.invalid_file_size);
     const pack = JSON.parse(await file.text());
     await api('/api/languages', {
       method:'POST',

@@ -93,7 +93,7 @@
     "event_error": "Errore",
     "event_cancelled": "Annullata",
     "download_failed": "Download non riuscito.",
-    "invalid_file_size": "Dimensione file non valida (massimo 16 KB).",
+    "invalid_file_size": "Dimensione file non valida (massimo 256 KB).",
     "login_failed": "Accesso non riuscito",
     "error_prefix": "Errore: ",
     "enter_bot_token": "Inserisci il token del bot",

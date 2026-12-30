@@ -81,7 +81,18 @@ Limits: webcam snapshot URLs must be `http://` (no TLS in the native core).
 - Background notification processing to avoid blocking macro execution.
 - Dedicated Python virtual environment.
 - Plugin-managed Moonraker secrets integration.
-- English and Italian interface translations.
+- English, French and Italian interface; other languages can be added, see [Languages](#languages).
+
+---
+
+## Languages
+
+A language is one file, `web/languages/<code>.json`, and the page lists all the ones it finds. To add one:
+
+1. Download English from the page, translate the texts, set `code` (`de`, `pt-BR`), `name` and `native_name`. What is between `{ }` stays as it is.
+2. Upload it from the page (it is kept in the data folder, updates do not touch it), or put it in `web/languages/` to have it in the plugin.
+
+Texts that are missing are shown in English.
 
 ---
 
@@ -403,6 +414,7 @@ opencreator_notifier/
 │   ├── opencreator-logo.png
 │   └── languages/
 │       ├── en.json
+│       ├── fr.json
 │       └── it.json
 ├── data/
 ├── backup/

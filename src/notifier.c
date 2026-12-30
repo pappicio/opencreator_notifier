@@ -50,7 +50,7 @@ static const char *RELAY_EVENTS[] = {"started", "paused", "resumed", "complete",
 /* ---------------- paths / settings ---------------- */
 
 static char ROOT[512], DATA[600], LOG_FILE[600], CONFIG_FILE[700], CONFIG_DIR[600], MONITOR_STATE_FILE[700],
-    MODE_MARKER[600], LANG_DIR[600], API_CONFIG[600], SECRETS_FILE[700], GEN_CONF[700], PY_SENDER[300], PY_BASE[300],
+    MODE_MARKER[600], LANG_DIR[600], USER_LANG_DIR[700], API_CONFIG[600], SECRETS_FILE[700], GEN_CONF[700], PY_SENDER[300], PY_BASE[300],
     HELPER_SENDER[700], HELPER_PROVIDERS[700], MOONRAKER[300];
 static int WEB_PORT = 8888;
 static volatile int sbc_notifier; /* tunneled: the SBC runs its own notifier (oc-tunneled-notifier), this one keeps quiet */
@@ -425,13 +425,22 @@ static Json *normalize_macro_preferences(const Json *raw)
 
 /* ---------------- language packs / texts ---------------- */
 
+/* an uploaded language comes before the one of the plugin; name: with .json */
+static void language_file(char *out, size_t sz, const char *name)
+{
+    snprintf(out, sz, "%s/%s", USER_LANG_DIR, name);
+    if (access(out, R_OK) != 0)
+        snprintf(out, sz, "%s/%s", LANG_DIR, name);
+}
+
 static Json *load_language_pack(const char *code_in)
 {
-    char code[16], path[800], *text;
+    char code[16], name[32], path[1000], *text;
     Json *pack;
 
     snprintf(code, sizeof(code), "%s", code_in && valid_lang_code(code_in) ? code_in : "en");
-    snprintf(path, sizeof(path), "%s/%s.json", LANG_DIR, code);
+    snprintf(name, sizeof(name), "%s.json", code);
+    language_file(path, sizeof(path), name);
     text = read_file(path, NULL, 4 * 1024 * 1024);
     if (!text) {
         if (strcmp(code, "en") != 0)
@@ -1914,7 +1923,8 @@ static int read_request(Req *rq)
             }
         }
         /* body */
-        limit = !strcmp(rq->path, "/api/moonraker-event") || !strcmp(rq->path, "/api/plugin-event") ? 3 * 1024 * 1024 : 16384;
+        limit = !strcmp(rq->path, "/api/moonraker-event") || !strcmp(rq->path, "/api/plugin-event") ? 3 * 1024 * 1024
+                : !strcmp(rq->path, "/api/languages") ? 256 * 1024 : 16384;
         if (rq->clen > limit) {
             rq->too_big = 1;
         } else if (rq->clen > 0) {
@@ -2181,6 +2191,8 @@ static int pack_valid(const Json *pack)
            jstr_or(pack, "name", NULL) && jstr_or(pack, "native_name", NULL);
 }
 
+static int cmp_name(const void *a, const void *b) { return strcmp(a, b); }
+
 /* sorted list of {name} placeholders of a template */
 static int placeholders(const char *s, char out[][64], int max)
 {
@@ -2205,25 +2217,23 @@ static int placeholders(const char *s, char out[][64], int max)
             p = q;
         }
     }
-    qsort(out, (size_t)n, 64, cmp_str);
+    qsort(out, (size_t)n, 64, cmp_name);
     return n;
 }
 
-static int keyset_equal(const Json *a, const Json *b)
+static int keys_in_common(const Json *a, const Json *b)
 {
     size_t k;
-    if (a->len != b->len)
-        return 0;
     for (k = 0; k < a->len; k++)
-        if (!jget(b, a->keys[k]))
-            return 0;
-    return 1;
+        if (jget(b, a->keys[k]))
+            return 1;
+    return 0;
 }
 
 static int handle_language_upload(Req *rq, char *err, size_t errsz)
 {
     Json *pack = read_json_body(rq, err, errsz), *ref = NULL, *interface, *notes, *r_if, *r_no;
-    char path[800], *text, tmp[820], code[64];
+    char path[1000], *text, code[64];
     size_t k;
     int rc = -1;
 
@@ -2290,18 +2300,20 @@ static int handle_language_upload(Req *rq, char *err, size_t errsz)
         snprintf(err, errsz, "'interface'");
         goto out;
     }
-    if (!keyset_equal(interface, r_if)) {
-        snprintf(err, errsz, "Interface keys do not match the English template");
-        goto out;
-    }
-    if (!keyset_equal(notes, r_no)) {
-        snprintf(err, errsz, "Notification keys do not match the English template");
+    /* texts may be missing (they are shown in English) or be of another version */
+    if (!keys_in_common(interface, r_if)) {
+        snprintf(err, errsz, "This is not a language of the notifier");
         goto out;
     }
     for (k = 0; k < r_no->len; k++) {
         char pa[32][64], pb[32][64];
-        int na = placeholders(r_no->items[k]->s, pa, 32), nb = placeholders(jget(notes, r_no->keys[k])->s, pb, 32), i;
-        int same = na == nb;
+        const Json *mine = jget(notes, r_no->keys[k]);
+        int na, nb, i, same;
+        if (!mine)
+            continue;
+        na = placeholders(r_no->items[k]->s, pa, 32);
+        nb = placeholders(mine->s, pb, 32);
+        same = na == nb;
         for (i = 0; same && i < na; i++)
             if (strcmp(pa[i], pb[i]) != 0)
                 same = 0;
@@ -2310,9 +2322,8 @@ static int handle_language_upload(Req *rq, char *err, size_t errsz)
             goto out;
         }
     }
-    mkdir_p(LANG_DIR, 0755);
-    snprintf(path, sizeof(path), "%s/%s.json", LANG_DIR, code);
-    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    mkdir_p(USER_LANG_DIR, 0755);
+    snprintf(path, sizeof(path), "%s/%s.json", USER_LANG_DIR, code);
     text = json_dump(pack, 2, 0, NULL);
     if (write_file_atomic(path, text, strlen(text), 0644) != 0)
         snprintf(err, errsz, "%s", strerror(errno));
@@ -2337,28 +2348,34 @@ static void handle_languages_list(Req *rq)
     struct dirent *e;
     char **names = NULL;
     size_t n = 0, cap = 0, k;
+    int from;
     Json *items = jarr(), *res = jobj();
 
-    mkdir_p(LANG_DIR, 0755);
-    d = opendir(LANG_DIR);
-    while (d && (e = readdir(d))) {
-        size_t l = strlen(e->d_name);
-        if (l < 6 || strcmp(e->d_name + l - 5, ".json") != 0)
-            continue;
-        if (n == cap) {
-            cap = cap ? cap * 2 : 16;
-            names = realloc(names, cap * sizeof(*names));
+    for (from = 0; from < 2; from++) {
+        d = opendir(from ? USER_LANG_DIR : LANG_DIR);
+        while (d && (e = readdir(d))) {
+            size_t l = strlen(e->d_name);
+            if (l < 6 || strcmp(e->d_name + l - 5, ".json") != 0)
+                continue;
+            for (k = 0; k < n && strcmp(names[k], e->d_name) != 0; k++)
+                ;
+            if (k < n)
+                continue; /* in both */
+            if (n == cap) {
+                cap = cap ? cap * 2 : 16;
+                names = realloc(names, cap * sizeof(*names));
+            }
+            names[n++] = xstrdup(e->d_name);
         }
-        names[n++] = xstrdup(e->d_name);
+        if (d)
+            closedir(d);
     }
-    if (d)
-        closedir(d);
     if (n)
         qsort(names, n, sizeof(*names), cmp_str);
     for (k = 0; k < n; k++) {
-        char path[800], *text;
+        char path[1000], *text;
         Json *pack;
-        snprintf(path, sizeof(path), "%s/%s", LANG_DIR, names[k]);
+        language_file(path, sizeof(path), names[k]);
         text = read_file(path, NULL, 4 << 20);
         pack = text ? json_parse(text, strlen(text), NULL, 0) : NULL;
         free(text);
@@ -2527,6 +2544,7 @@ static int post_config(Req *rq, const Json *values, char *err, size_t errsz)
         char tmp[800];
         Json *ev_new = jobj(), *es_new = jobj(), *ev_src, *es_src;
         const char *lang;
+        char file[32];
         char path[800];
         struct stat st;
 
@@ -2598,7 +2616,8 @@ static int post_config(Req *rq, const Json *values, char *err, size_t errsz)
             pthread_mutex_unlock(&config_mu);
             goto out;
         }
-        snprintf(path, sizeof(path), "%s/%s.json", LANG_DIR, lang);
+        snprintf(file, sizeof(file), "%s.json", lang);
+        language_file(path, sizeof(path), file);
         if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
             snprintf(err, errsz, "Language pack not found");
             pthread_mutex_unlock(&config_mu);
@@ -3689,7 +3708,7 @@ static void handle_get(Req *rq)
         return;
     }
     if (starts_with(r, "/api/languages/") && strlen(r) > 20 && !strcmp(r + strlen(r) - 5, ".json")) {
-        char code[64], p[900], extra[160];
+        char code[64], p[1000], extra[160];
         size_t n = strlen(r) - 15 - 5;
         if (n >= sizeof(code)) {
             send_error_page(rq, 400);
@@ -3701,7 +3720,8 @@ static void handle_get(Req *rq)
             send_error_page(rq, 400);
             return;
         }
-        snprintf(p, sizeof(p), "%s/%s.json", LANG_DIR, code);
+        snprintf(extra, sizeof(extra), "%s.json", code);
+        language_file(p, sizeof(p), extra);
         snprintf(extra, sizeof(extra), "Content-Disposition: attachment; filename=\"%s.json\"\r\n", code);
         send_file(rq, p, "application/json; charset=utf-8", 0, extra);
         return;
@@ -4401,6 +4421,7 @@ int main(void)
     snprintf(SECRETS_FILE, sizeof(SECRETS_FILE), "%s/moonraker.secrets", DATA);
     snprintf(GEN_CONF, sizeof(GEN_CONF), "%s/moonraker-generated.conf", DATA);
     snprintf(LANG_DIR, sizeof(LANG_DIR), "%s/web/languages", ROOT);
+    snprintf(USER_LANG_DIR, sizeof(USER_LANG_DIR), "%s/languages", DATA); /* uploaded: outside the git folder */
     snprintf(HELPER_SENDER, sizeof(HELPER_SENDER), "%s/app/oc_sender.py", ROOT);
     snprintf(HELPER_PROVIDERS, sizeof(HELPER_PROVIDERS), "%s/app/oc_providers.py", ROOT);
     snprintf(MOONRAKER, sizeof(MOONRAKER), "%s", envd("OC_MOONRAKER_URL", "http://127.0.0.1:7125"));
