@@ -11,7 +11,7 @@ now() { if ( : < /dev/tty > /dev/tty ) 2>/dev/null; then printf '%s\n' "$*" > /d
 [ "${1:-}" = --update ] || now "Looking for a notifier on the SBC..."
 OC_PLUGIN_DIR="$PLUGIN_DIR" sh "$PLUGIN_DIR/scripts/oc-side.sh" only oc-tunneled-notifier "OC Notifier" 8888 "${1:-}"
 
-now "Checking the other machine (mDNS, API Server, Mode Monitor)..."
+now "Checking the other machine (API Server, Mode Monitor)..."
 OC_PEER_OUT="$(mktemp 2>/dev/null || echo "/tmp/oc-peer.$$")"; export OC_PEER_OUT    # its answers, for the SBC step below
 # Other side (SoC / SBC), API Server and Mode Monitor: asks, and installs only what is missing. Never fatal.
 OC_PEER_KEEP=1 sh "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/scripts/oc-peer.sh" soc "${1:-}" || true
