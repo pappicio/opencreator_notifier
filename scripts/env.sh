@@ -17,7 +17,7 @@ VENV=/usr/data/opencreator/sunrise-venv
 DATA_DIR=/usr/data/opencreator/opencreator_notifier_data
 CONFIG_DIR=/usr/data/opencreator/klipper/config
 NATIVE="$PLUGIN_DIR/scripts/oc-notifier"
-MY_NAME=opencreatorsoc.local
+MY_NAME="$(ip -4 route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1)"
 APPRISE_VERSION="2.3.0"
 # 256 MB printers: Apprise does not fit here, only an external server
 MEM="$(awk '/^MemTotal/{print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 999)"

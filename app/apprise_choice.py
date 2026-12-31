@@ -21,6 +21,9 @@ import tarfile
 import urllib.request
 from urllib.parse import urlsplit
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import oc_net  # noqa: E402
+
 RESOLVERS = (["/opt/bin/avahi-resolve-host-name", "-4"], ["/usr/bin/avahi-resolve-host-name", "-4"])
 
 
@@ -68,6 +71,9 @@ def normalize(text):
 
 
 def resolve(host):
+    ip = oc_net.known(host)
+    if ip:
+        return ip
     for cmd in RESOLVERS:
         if host.endswith(".local") and os.access(cmd[0], os.X_OK):
             try:

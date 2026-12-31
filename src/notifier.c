@@ -37,6 +37,7 @@
 #include <malloc.h>
 #include "macros.h"
 #include "util.h"
+#include "oc_peer.h"
 
 #define VERSION "0.12.0"
 #define SESSION_TTL (30 * 60)
@@ -528,6 +529,11 @@ static int remote_host_ip(char *ip, size_t sz, int *v6)
     char host[256];
     int rc;
 
+    if (oc_peer_linked(ip, sz) == 0) {
+        free(text);
+        *v6 = 0;
+        return 0;
+    }
     if (!text)
         return -1;
     j = json_parse(text, strlen(text), NULL, 0);

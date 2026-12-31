@@ -10,6 +10,8 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+import oc_net
+
 logger = logging.getLogger("telegram_notify")
 
 API_CONFIG = "/usr/data/opencreator/api-server.json"
@@ -30,6 +32,9 @@ def resolve_host(host):
         return ipaddress.ip_address(host)
     except ValueError:
         pass
+    known = oc_net.known(host)
+    if known:
+        return ipaddress.ip_address(known)
     try:
         result = subprocess.run(
             [AVAHI_RESOLVER, "-4", host], stdout=subprocess.PIPE,
@@ -48,7 +53,7 @@ def resolve_host(host):
 def sbc_url():
     try:
         with open(API_CONFIG, encoding="utf-8") as f:
-            address = resolve_host(json.load(f).get("remote_host"))
+            address = resolve_host(oc_net.linked() or json.load(f).get("remote_host"))
     except (OSError, ValueError, AttributeError):
         return None
     if address is None or address.is_loopback:

@@ -13,6 +13,7 @@ import sys
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import oc_net  # noqa: E402
 from sbc_sync import resolve_host  # noqa: E402
 
 API_CONFIG = "/usr/data/opencreator/api-server.json"
@@ -26,7 +27,7 @@ def sbc_host():
             host = str(json.load(f).get("remote_host", "")).strip()
     except (OSError, ValueError, AttributeError):
         host = ""
-    return host or DEFAULT_HOST
+    return oc_net.linked() or host or DEFAULT_HOST
 
 
 def get(ip, port, path):
