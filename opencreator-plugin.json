@@ -2,7 +2,7 @@
   "id": "opencreator_notifier",
   "name": "OpenCreator Notifier",
   "version": "0.14.0",
-  "description": "A flexible printer notification and monitoring system powered by Apprise, supporting a wide and continuously expanding range of notification providers. Supports configurable notification services, events and printer monitoring. Depending on the number of configured providers, notification activity and service usage, it may increase system resource consumption.",
+  "description": "A flexible printer notification and monitoring system powered by Apprise, supporting a wide and continuously expanding range of notification providers. Supports configurable notification services, events and printer monitoring. Depending on the number of configured providers, notification activity and service usage, it may increase system resource consumption. Provided as is, without any warranty: the author accepts no liability of any kind for any damage. Whoever installs or uses it does so at their own risk and under their own full responsibility.",
   "install_on": "printer",
   "requires": {
     "models": ["Creator5", "Creator5Pro"],

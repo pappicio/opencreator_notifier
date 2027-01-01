@@ -2,8 +2,12 @@
 
 OpenCreator Notifier is a plugin for OpenCreator / Flashforge Creator 5 that provides printer event monitoring and configurable macro notifications through [Apprise](https://github.com/caronc/apprise).
 
-> **Disclaimer:** use this plugin at your own risk. The author takes no responsibility for any damage to the printer,
-> to prints, to property or to people caused by using it.
+> **Disclaimer**
+>
+> This plugin is provided "as is", without warranty of any kind, express or implied. Whoever installs or uses it does so entirely at
+> their own risk and under their own full responsibility. To the maximum extent permitted by law, the author accepts no
+> liability of any kind for any damage, loss or injury, direct or indirect, to the printer, to prints, to property, to data or
+> to people, arising from installing it, using it or not being able to use it. By installing it you accept these terms.
 
 The plugin integrates with Moonraker and Klipper while keeping its application, configuration, data, logs, and Python environment inside its own plugin directory.
 
